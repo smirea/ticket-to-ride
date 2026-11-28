@@ -2,7 +2,8 @@ node_modules
 
 # output
 /artifacts/
-/docs/
+/apps/playtest/runs/
+/apps/playtest/.active-run.json
 out
 dist
 build
