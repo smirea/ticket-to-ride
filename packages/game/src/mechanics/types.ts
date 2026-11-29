@@ -1,6 +1,8 @@
+import type { GameNames } from '../events';
 import type { PlayerId, TrainCard, TrainColor } from '../ids';
 import type { GameMap, MapMechanic, Route } from '../maps/types';
 import type { ClaimRouteCommand, Command, GameState, Player } from '../state';
+import type { PlayerView } from '../view';
 
 /*
  * Mechanics extend the core game through module augmentation, so each one lives in its own file:
@@ -126,6 +128,9 @@ export interface Mechanic {
 	botGoalRoutes?(state: GameState, player: Player): readonly Route[];
 	// What `viewerId` may see of this mechanic's state, stored at `PlayerView.mechanics[id]`.
 	projectView?(state: GameState, viewerId: PlayerId): MechanicViews[keyof MechanicViews];
+	// This mechanic's state as rule checks about the viewer's own moves read it, rebuilt from the viewer's view.
+	// Required with `projectView`, so the UI can ask `reject` about a move without the hidden state.
+	stateFromView?(view: PlayerView): MechanicStates[keyof MechanicStates];
 	// An event as `viewerId` may see it, with private fields removed; undefined keeps it whole.
 	projectEvent?(event: MechanicEvent, viewerId: PlayerId, state: GameState): MechanicEvent | undefined;
 	// Checks the stored shape of this mechanic's state in a save.
@@ -137,5 +142,5 @@ export interface Mechanic {
 	// Train cards this mechanic holds outside the deck, discards, market and hands, e.g. a tunnel reveal.
 	heldTrainCards?(state: GameState): readonly TrainCard[];
 	// What the player did, e.g. 'drew a terrain card'; the journal adds the player's name.
-	describeEvent?(event: MechanicEvent, state: Pick<GameState, 'mapId' | 'players'>): string | undefined;
+	describeEvent?(event: MechanicEvent, state: GameNames): string | undefined;
 }

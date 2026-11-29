@@ -326,6 +326,20 @@ export const stocks: Mechanic = {
 		}
 		return view;
 	},
+	stateFromView(view) {
+		const stocks = view.mechanics.stocks!;
+		const holdings = Object.fromEntries(
+			view.players.map(player => [
+				player.id,
+				copyShares(stocks.allHoldings?.[player.id] ?? (player.id === view.viewerId ? stocks.myShares : [])),
+			]),
+		);
+		return {
+			taken: { ...stocks.taken },
+			holdings,
+			...(stocks.dummy ? { dummy: { shares: copyShares(stocks.dummy.shares ?? []) } } : {}),
+		};
+	},
 	projectEvent(event, viewerId, state) {
 		if (event.type !== 'take-shares' || event.playerId === viewerId || isGameOver(state)) return undefined;
 		return { type: event.type, playerId: event.playerId, turnNumber: event.turnNumber };

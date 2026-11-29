@@ -295,6 +295,16 @@ export const terrainCards: Mechanic = {
 			held: Object.fromEntries(Object.entries(terrain.held).map(([id, hand]) => [id, { ...hand }])),
 		};
 	},
+	stateFromView(view) {
+		const terrain = view.mechanics['terrain-cards']!;
+		// Pile contents are hidden; rule checks read only how many cards the piles hold.
+		return {
+			deck: Array<Terrain>(terrain.deckCount).fill('desert'),
+			discard: Array<Terrain>(terrain.discardCount).fill('desert'),
+			faceUp: [...terrain.faceUp],
+			held: Object.fromEntries(Object.entries(terrain.held).map(([id, hand]) => [id, { ...hand }])),
+		};
+	},
 	validateState(state) {
 		const value: unknown = state.mechanics['terrain-cards'];
 		if (!isRecord(value) || Object.keys(value).sort().join() !== 'deck,discard,faceUp,held') {

@@ -12,6 +12,7 @@ export * from './engine';
 export * from './save';
 export * from './options';
 export * from './view';
+export * from './view-helpers';
 export * from './timeline';
 export * from './invariants';
 export * from './bots';

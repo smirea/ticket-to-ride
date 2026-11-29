@@ -156,6 +156,10 @@ export const bulletTrainMechanic: Mechanic = {
 		const bullets = bulletTrains(state);
 		return { supply: bullets.supply, progress: { ...bullets.progress }, routes: [...bullets.routes] };
 	},
+	stateFromView(view) {
+		const bullets = view.mechanics['bullet-trains']!;
+		return { supply: bullets.supply, progress: { ...bullets.progress }, routes: [...bullets.routes] };
+	},
 	validateState(state, map) {
 		const value: unknown = state.mechanics['bullet-trains'];
 		if (!isRecord(value) || Object.keys(value).sort().join() !== 'progress,routes,supply') {

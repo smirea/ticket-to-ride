@@ -4,7 +4,8 @@ import { gameMap } from './rules';
 import type { GameState } from './state';
 import type { ProjectedGameEvent } from './view';
 
-type Names = Pick<GameState, 'mapId' | 'players'>;
+// Enough of a game, or of one player's view of it, to name its cities, routes and players.
+export type GameNames = Pick<GameState, 'mapId'> & { players: readonly { id: PlayerId; name: string }[] };
 
 export function cityName(state: Pick<GameState, 'mapId'>, cityId: string): string {
 	const city = gameMap(state).city(cityId);
@@ -19,7 +20,7 @@ export function routeName(state: Pick<GameState, 'mapId'>, routeId: RouteId): st
 }
 
 // What a player did in a mechanic event, without the player's name or a full stop.
-export function describeMechanicEvent(event: MechanicEvent, state: Names): string | undefined {
+export function describeMechanicEvent(event: MechanicEvent, state: GameNames): string | undefined {
 	for (const mechanic of gameMap(state).mechanics) {
 		const text = mechanic.describeEvent?.(event, state);
 		if (text) return text;
@@ -27,7 +28,7 @@ export function describeMechanicEvent(event: MechanicEvent, state: Names): strin
 	return undefined;
 }
 
-export function formatGameEvent(event: ProjectedGameEvent, state: Names): string {
+export function formatGameEvent(event: ProjectedGameEvent, state: GameNames): string {
 	const name = (id: PlayerId) => state.players.find(player => player.id === id)?.name ?? id;
 	const player = 'playerId' in event ? name(event.playerId) : '';
 	switch (event.type) {

@@ -1,5 +1,5 @@
 import { cityName } from '../events';
-import { TRAIN_COLORS, isTrainColor, type CityId, type PlayerId, type TrainColor } from '../ids';
+import { TRAIN_COLORS, isTrainColor, type CityId, type PlayerId, type TrainColor, type TrainHand } from '../ids';
 import type { DestinationTicket, GameMap, Route } from '../maps/types';
 import { currentPlayer, discardTrainCards, gameMap, hasParallelConflict, playerById, topFrame } from '../rules';
 import { findRoutePath } from '../route-graph';
@@ -70,9 +70,16 @@ export function stationPaymentFor(
 	player: Player,
 	cost: number,
 ): { paymentColor: TrainColor; locomotives: number } | undefined {
-	const color = [...TRAIN_COLORS].sort((a, b) => player.hand[b] - player.hand[a] || a.localeCompare(b))[0]!;
-	const locomotives = Math.max(0, cost - player.hand[color]);
-	return locomotives <= player.hand.locomotive ? { paymentColor: color, locomotives } : undefined;
+	return stationPaymentForHand(player.hand, cost);
+}
+
+export function stationPaymentForHand(
+	hand: TrainHand,
+	cost: number,
+): { paymentColor: TrainColor; locomotives: number } | undefined {
+	const color = [...TRAIN_COLORS].sort((a, b) => hand[b] - hand[a] || a.localeCompare(b))[0]!;
+	const locomotives = Math.max(0, cost - hand[color]);
+	return locomotives <= hand.locomotive ? { paymentColor: color, locomotives } : undefined;
 }
 
 // Opponent routes that a station on this city could borrow.
@@ -300,6 +307,7 @@ export const stations: Mechanic = {
 	tiebreak: (state, playerId) => -playerStations(state, playerId).length,
 	chooseBotCommand: botStation,
 	projectView: state => ({ cities: { ...stationOwners(state) } }),
+	stateFromView: view => ({ cities: { ...view.mechanics.stations?.cities } }),
 	validateState(state, map) {
 		const value: unknown = state.mechanics.stations;
 		if (!isRecord(value) || Object.keys(value).join() !== 'cities' || !isRecord(value.cities)) {

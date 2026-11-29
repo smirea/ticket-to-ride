@@ -1,4 +1,4 @@
-import { isTrainCard, isTrainColor, type PlayerId, type TrainCard } from '../ids';
+import { isTrainCard, isTrainColor, type PlayerId, type TrainCard, type TrainHand } from '../ids';
 import { routeName } from '../events';
 import { canDrawTrainCards, completeClaim, currentPlayer, gameMap, takeTrainDeckCard } from '../rules';
 import { emitFrames, popFrame } from '../stack';
@@ -35,6 +35,10 @@ export function tunnelExtra(payment: ClaimPayment, revealed: readonly TrainCard[
 
 // The whole payment once a tunnel's extra cost is added, or why it cannot be paid.
 export function tunnelPayment(frame: TunnelFrame, player: Player, locomotives: number): ClaimPayment | string {
+	return tunnelPaymentForHand(frame, player.hand, locomotives);
+}
+
+export function tunnelPaymentForHand(frame: TunnelFrame, hand: TrainHand, locomotives: number): ClaimPayment | string {
 	const { payment, extra } = frame;
 	if (!Number.isInteger(locomotives) || locomotives < 0 || locomotives > extra) return 'Invalid locomotive count.';
 	if (payment.cars === 0 && locomotives !== extra) return 'A tunnel claimed with locomotives needs locomotives.';
@@ -43,7 +47,7 @@ export function tunnelPayment(frame: TunnelFrame, player: Player, locomotives: n
 		cars: payment.cars + extra - locomotives,
 		locomotives: payment.locomotives + locomotives,
 	};
-	if (player.hand[total.color] < total.cars || player.hand.locomotive < total.locomotives) {
+	if (hand[total.color] < total.cars || hand.locomotive < total.locomotives) {
 		return 'Not enough matching cards for the tunnel.';
 	}
 	return total;
