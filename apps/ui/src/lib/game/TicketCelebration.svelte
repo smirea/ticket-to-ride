@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import type { DestinationTicket } from '@repo/shared';
+	import type { DestinationTicket } from '@repo/game';
 	import type { PaperPose } from './paper-pose';
 	import DestinationCard from './DestinationCard.svelte';
 	let {

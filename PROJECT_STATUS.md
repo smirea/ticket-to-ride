@@ -1,20 +1,17 @@
 # Ticket to Ride — development status
 
-Updated 2026-10-26.
+Updated 2026-11-28.
 
 ## Scope and architecture
 
 - Six playable maps (USA, Pennsylvania, Europe, Heart of Africa, India, Japan) for solo play against bots and private multiplayer rooms, each with its own player range. Players pick a map on a painted world atlas.
-- Desktop and tablet layouts, minimum width 768px, including portrait tablets. Preserve the physical tabletop, overlapping tickets, card fan, fitted market, and compact action ticket.
-- SvelteKit SPA served by Vite in development and the Bun server in production. Same-origin `/api` requests are proxied to Bun in development.
-- Deterministic, serializable rules and XState turn transitions live in `packages/shared/src/game.ts`.
-- Shared route adjacency and path finding live in `packages/shared/src/route-graph.ts`. Ticket completion, bot planning, celebration paths, and longest-trail scoring reuse the graph; the longest-trail algorithm remains distinct from shortest-path planning.
-- `GameScreen` renders state and submits semantic actions through its `send` callback. Solo play applies actions locally; multiplayer applies them on the server.
-- SQLite stores authoritative room snapshots and accepted actions atomically. Typed Fetch API requests and server-sent events handle multiplayer communication; no query-cache framework is used.
-- Game state version 3 records a discriminated `GameEvent` union with player IDs, turn numbers, counts, and resolved claim payments. Journal text is generated from events; semantic `GameAction` history remains available for deterministic replay.
-- Older saves retain their English log entries as literal notes, without guessing actions or player identities. Room loading and solo loading use the same game migration boundary. The obsolete destination discard field is removed during migration.
-- Maps are `GameMap` objects built from `rules/map-<id>/map.json` plus tickets and rule overrides (`packages/shared/src/maps`). Map mechanics plug into the engine through hooks (`packages/shared/src/mechanics`) and into the UI through slots (`apps/ui/src/lib/mechanics`). New maps follow `.claude/skills/add-map/SKILL.md`; `bun run maps:check`, `maps:layout` and `shot` are the verification tools.
-- Game state version 5 records `mapId` and per-mechanic state; older saves load as USA games.
+- Desktop and tablet table, minimum width 768px, including portrait tablets: physical tabletop, overlapping tickets, card fan, fitted market, compact action ticket. Entry pages also fit phone width. The design language is `DESIGN.md`; tokens live in `apps/ui/src/routes/theme.css`.
+- `@repo/game` (`packages/game`): an immer-only Effect Stack rules engine. `reject()` is the single legality oracle, `optionsFor()` enumerates legal commands, `violations()` audits card, piece and share conservation, `viewFor()` builds the typed `PlayerView`, `buildAnimationCues()`/`projectCuesForViewer()` the animation stream, `parseSave()` checks a stored game completely, and `GameRecording`/`replayRecording()` replay a game exactly. Maps and mechanics plug in through registries and hooks.
+- `@repo/shared`: wire contracts (`RoomSnapshot` with the viewer's `PlayerView`, `SessionCredentials`, stream events), `StateFeed`/`StateMirror` patch sync and Zod request schemas.
+- `@repo/server`: authoritative Bun server with SQLite (WAL) sessions, rooms, members and accepted actions. Public `playerId`s are separate from secret bearer session tokens (stored hashed). Streams are Fetch-SSE with per-viewer structural patches, projected cues, gzip and heartbeats. Custom seeds need `ENABLE_DEBUG_SEEDS`.
+- `@repo/ui`: SvelteKit SPA rendering only `PlayerView` in solo and multiplayer. `GameScreen` is a shell over `TicketRail`, `GameBoard`, `HandFan`, `MarketTray`, `RoutePayment`, `FinalStandings` and `TravelJournal`; a cue-driven animation controller plays flights, market deals, claims and celebrations. `lib/session/` holds storage (with `DEBUG_ID` namespacing and memory fallback), the bearer room client, the Fetch-SSE mirror stream, the move outbox and solo saves.
+- `@repo/playtest`: in-process playtest lab, CLI daemon and `./scripts/play-game.ts`.
+- Maps are `GameMap` objects built from `rules/map-<id>/map.json` plus tickets and rule overrides (`packages/game/src/maps`). New maps follow `.claude/skills/add-map/SKILL.md`; `bun run maps:check`, `maps:layout`, `rules:validate` and `shot` are the verification tools.
 
 ## Implemented
 
@@ -82,24 +79,28 @@ Each requested point is recorded in its own commit.
 - [x] Mechanic claim choices sit beside the payment chooser; grouped score lines (Pennsylvania shares); readable sea and land names on every board; mechanic logbook rows read like moves and preview their route.
 - [x] Fixed: Japan's logbook printed "[object Object]" (now caught by maps:check), Tailwind's `outline` utility drew a box over the map preview (now caught by `lint:check`), setup stacked on landscape tablets, 0-point seals on bullet routes.
 
+## Rewrite (2026-11-28)
+
+- [x] `@repo/game` replaces the legacy `packages/shared` engine (deleted with its maps, mechanics and room projection). Save version 6; earlier solo saves are not migrated and start a new game.
+- [x] Separate public player ids from secret session credentials; bearer tokens are hashed server-side and never appear in URLs, snapshots or events.
+- [x] Host-chosen seeds are a debug capability (`ENABLE_DEBUG_SEEDS` on the server, `?debug=1` or `?DEBUG_ID=` in the room form); default seeds are random and never leave the server.
+- [x] `parseSave()` validates complete persisted game structure, mechanic state and conservation before any save or room loads.
+- [x] `PlayerView` replaces placeholder redaction everywhere (server, solo, UI, playtest).
+- [x] The payment chooser defaults to the least-wild payment per color and lets the player spend extra locomotives through a stepper (or by pinning the locomotive card).
+- [x] `GameScreen` decomposed; animations follow the engine's `AnimationCue` stream with cancellation on reset and navigation.
+- [x] Storage consolidated with an in-memory fallback, `DEBUG_ID` preserved through every link and the setup form.
+- [x] Blanket accessibility-warning suppression removed; the UI check reports no warnings.
+- [x] View helpers in `@repo/game` answer the UI's rule questions; a rule test checks them against `reject()` on every map.
+- [x] CI runs lint, typecheck, tests and the build.
+
 ## Remaining work
 
-### Correctness and multiplayer boundaries
+### UI validation
 
-- [ ] Separate public player IDs from secret session credentials. The current request identity is exposed in room snapshots and can be reused to impersonate another player.
-- [ ] Host-chosen seeds are still accepted from the room settings form; they should become an explicit debug capability. Default seeds are now random.
-- [ ] Validate complete persisted game structure before accepting saves; the migration helper still checks only a small outer shape.
-- [ ] Introduce an explicit viewer-facing state type instead of representing private data with red-card and fake-ticket placeholders.
-- [ ] Decide whether the payment chooser should allow spending extra locomotives. It currently deliberately offers the least-wild payment per color even though the engine supports other legal payments.
-
-### Maintainability and UI validation
-
-- [ ] Extract animation coordination and market/hand presentation from `GameScreen`; audit cancellation and pending animation promises during navigation and reset.
-- [ ] Consolidate storage access and profile/navigation handling, including storage-disabled behavior and `DEBUG_ID` preservation through solo setup and game menus.
-- [ ] Remove blanket accessibility-warning suppression, then perform keyboard, focus, contrast, and screen-reader checks.
-- [ ] Repeat portrait-tablet and full-game browser regression checks for ticket selection, draws, claims, celebrations, results, and refresh. Historical solo QA completed one 73-turn game; multiple full human playthroughs remain outstanding.
-- [ ] Exercise actual network interruptions and multi-tab interactions end to end. Automated tests cover uncertain acknowledgments and persisted retries, but browser smoke testing does not simulate packet loss.
-- [ ] Complete remaining Steam-reference comparisons for difficulty and results where relevant to the current tabletop design.
+- [ ] Keyboard, focus, contrast and screen-reader passes beyond the compiler's accessibility checks.
+- [ ] Repeat portrait-tablet and full-game browser regression checks for ticket selection, draws, claims, celebrations, results and refresh; multiple full human playthroughs remain outstanding.
+- [ ] Exercise actual network interruptions and multi-tab interactions end to end.
+- [ ] Move the remaining one-off color literals inside artwork components (ticket art, plaques, journal, room page) onto tokens where they are shared chrome.
 
 ### Optional future features
 

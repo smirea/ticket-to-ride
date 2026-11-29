@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
-	import type { TrainCard as CardColor } from '@repo/shared';
+	import type { TrainCard as CardColor } from '@repo/game';
 	import TrainCard from './TrainCard.svelte';
 	import CarriageImage from './CarriageImage.svelte';
 	import type { PaperPose } from './paper-pose';
@@ -104,7 +104,7 @@
 	.claim-layer {
 		position: fixed;
 		inset: 0;
-		z-index: 160;
+		z-index: var(--z-claim-flight);
 		pointer-events: none;
 		transition: opacity 220ms;
 	}

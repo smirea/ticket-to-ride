@@ -1,24 +1,37 @@
 <script lang="ts">
-	import { onMount, tick, type Snippet } from 'svelte';
+	import { onMount, tick, untrack, type Snippet } from 'svelte';
 	import { scale } from 'svelte/transition';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
+	import MinusIcon from 'phosphor-svelte/lib/MinusIcon';
+	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
+	import {
+		TRAIN_COLORS,
+		viewClaimScore,
+		viewRoutePayments,
+		type ClaimOptions,
+		type PlayerView,
+		type Route,
+		type RoutePayment,
+	} from '@repo/game';
+	import { routeColor } from '$lib/design/tokens';
 	import TrainPieceIcon from './TrainPieceIcon.svelte';
 	import PointsSeal from './PointsSeal.svelte';
-	import { routeColors } from './board/layout';
-	import type { RoutePayment } from './route-payments';
 	let {
-		routeId,
-		options,
-		points,
+		view,
+		route,
+		claimOptions = {},
+		startWithExtra = false,
 		reduceMotion,
 		onchoose,
 		onclose,
 		onpreview,
 		extras,
 	}: {
-		routeId: string;
-		options: RoutePayment[];
-		points: number;
+		view: PlayerView;
+		route: Route;
+		claimOptions?: ClaimOptions;
+		// Opens with one extra locomotive chosen, e.g. when the player pinned their locomotives.
+		startWithExtra?: boolean;
 		reduceMotion: boolean;
 		onchoose: (payment: RoutePayment) => void;
 		onclose: () => void;
@@ -26,6 +39,42 @@
 		// Claim choices of a mechanic, shown beside the cancel button on the side away from the payment pins.
 		extras?: Snippet;
 	} = $props();
+	const routeId = $derived(route.id);
+	const points = $derived(viewClaimScore(view, route, claimOptions));
+	// Every legal payment, fewest locomotives first per color; the engine decides what is legal.
+	const legal = $derived(viewRoutePayments(view, route.id, claimOptions, { includeExtraLocomotives: true }));
+	const fewest = $derived(
+		new Map(
+			TRAIN_COLORS.flatMap(color => {
+				const least = legal.find(payment => payment.paymentColor === color);
+				return least ? [[color, least.locomotives] as const] : [];
+			}),
+		),
+	);
+	const mostExtra = $derived(
+		Math.max(
+			0,
+			...legal.map(payment => payment.locomotives - (fewest.get(payment.paymentColor) ?? payment.locomotives)),
+		),
+	);
+	let extra = $state(0);
+	let initializedRouteId: string | undefined;
+	$effect.pre(() => {
+		if (routeId !== initializedRouteId) {
+			initializedRouteId = routeId;
+			extra = untrack(() => (startWithExtra && mostExtra > 0 ? 1 : 0));
+		}
+	});
+	const chosenExtra = $derived(Math.min(extra, mostExtra));
+	// The least-wild payment of each color, plus the locomotives the player chose to spend on top.
+	const options = $derived.by(() => {
+		const picked = legal.filter(
+			payment => payment.locomotives === (fewest.get(payment.paymentColor) ?? 0) + chosenExtra,
+		);
+		// Paying only with locomotives is the same payment whatever the color, so it is offered once.
+		const colored = picked.filter(payment => payment.cars > 0);
+		return (colored.length ? colored : picked.slice(0, 1)).sort((a, b) => a.locomotives - b.locomotives);
+	});
 	let extrasWidth = $state(0),
 		extrasHeight = $state(0);
 	let container = $state<HTMLDivElement>();
@@ -48,7 +97,9 @@
 			by = hy - uy * along - ux * side;
 		return `M${ox} ${oy} L${ax + ox} ${ay + oy} A${radius} ${radius} 0 1 0 ${bx + ox} ${by + oy} Z`;
 	}
+	let closing = false;
 	function position() {
+		if (closing) return;
 		const path = document.querySelector<SVGPathElement>(`#route-${routeId} .route-hitbox`);
 		const matrix = path?.getScreenCTM();
 		if (!path || !matrix || !container) return;
@@ -109,27 +160,47 @@
 		};
 	});
 	function preview(index?: number) {
+		if (closing) return;
 		active = index;
 		onpreview(index === undefined ? undefined : options[index]);
 	}
+	function choose(payment: RoutePayment) {
+		if (closing) return;
+		closing = true;
+		onchoose(payment);
+	}
+	function dismiss() {
+		if (closing) return;
+		closing = true;
+		onclose();
+	}
 	$effect(() => {
 		if (routeId && options.length) {
+			let cancelled = false;
 			preview();
-			void tick().then(position);
+			void tick().then(() => {
+				if (!cancelled) position();
+			});
+			return () => {
+				cancelled = true;
+			};
 		}
 	});
 	onMount(() => {
+		let mounted = true;
 		const trigger = document.activeElement;
 		position();
-		void tick().then(() =>
-			container?.querySelector<HTMLButtonElement>('.payment-option')?.focus({ preventScroll: true }),
-		);
+		void tick().then(() => {
+			if (mounted && !closing)
+				container?.querySelector<HTMLButtonElement>('.payment-option')?.focus({ preventScroll: true });
+		});
 
 		const keyboard = (event: KeyboardEvent) => {
+			if (closing) return;
 			if (event.key === 'Escape') {
 				event.preventDefault();
 				event.stopPropagation();
-				onclose();
+				dismiss();
 			}
 			if (event.key === 'Tab') {
 				const buttons = Array.from(container?.querySelectorAll<HTMLButtonElement>('button') ?? []);
@@ -142,6 +213,8 @@
 		window.addEventListener('resize', position);
 		window.addEventListener('scroll', position, true);
 		return () => {
+			mounted = false;
+			closing = true;
 			onpreview(undefined);
 			window.removeEventListener('keydown', keyboard);
 			window.removeEventListener('resize', position);
@@ -164,7 +237,7 @@
 	onpointerdown={event => event.preventDefault()}
 	onclick={event => {
 		event.stopPropagation();
-		onclose();
+		dismiss();
 	}}
 ></button>
 <div
@@ -177,11 +250,12 @@
 	style:top={`${y}px`}
 	style:visibility={placed ? 'visible' : 'hidden'}
 	transition:scale={{ start: 0.15, duration: reduceMotion ? 0 : 220 }}
+	onoutrostart={() => (closing = true)}
 >
 	<svg class="pin-shapes" width="1" height="1" aria-hidden="true">
 		{#each heads as head, i}
 			<g class:active={active === i}>
-				<path d={head.path} fill={options[i]!.cars ? routeColors[options[i]!.color] : '#405e65'} />
+				<path d={head.path} fill={routeColor(options[i]!.cars ? options[i]!.paymentColor : 'locomotive')} />
 				<circle cx={head.x} cy={head.y} r="29" />
 			</g>
 		{/each}
@@ -199,8 +273,8 @@
 			onpointerleave={() => preview()}
 			onfocus={() => preview(i)}
 			onblur={() => preview()}
-			onclick={() => onchoose(payment)}
-			aria-label={`Claim with ${payment.cars ? `${payment.cars} ${payment.color} car${payment.cars === 1 ? '' : 's'}` : ''}${payment.cars && payment.wilds ? ' and ' : ''}${payment.wilds ? `${payment.wilds} locomotive${payment.wilds === 1 ? '' : 's'}` : ''}`}
+			onclick={() => choose(payment)}
+			aria-label={`Claim with ${payment.cars ? `${payment.cars} ${payment.paymentColor} car${payment.cars === 1 ? '' : 's'}` : ''}${payment.cars && payment.locomotives ? ' and ' : ''}${payment.locomotives ? `${payment.locomotives} locomotive${payment.locomotives === 1 ? '' : 's'}` : ''}`}
 		>
 			<span
 				class="pin-cost"
@@ -208,10 +282,10 @@
 				style:top={`${head.y - radius - head.top}px`}
 			>
 				{#if payment.cars}<span class="cost"
-						><strong>{payment.cars}</strong><TrainPieceIcon color={routeColors[payment.color]} /></span
+						><strong>{payment.cars}</strong><TrainPieceIcon color={routeColor(payment.paymentColor)} /></span
 					>{/if}
-				{#if payment.wilds}<span class="cost"
-						><strong>{payment.wilds}</strong><TrainPieceIcon color="#3c5159" locomotive /></span
+				{#if payment.locomotives}<span class="cost"
+						><strong>{payment.locomotives}</strong><TrainPieceIcon color={routeColor('locomotive')} locomotive /></span
 					>{/if}
 			</span>
 		</button>
@@ -224,8 +298,35 @@
 		style:left={`${closePosition.x - 11}px`}
 		style:top={`${closePosition.y - 11}px`}
 		aria-label="Cancel route payment"
-		onclick={onclose}><XIcon size={14} /></button
+		onclick={dismiss}><XIcon size={14} /></button
 	>
+	{#if mostExtra > 0}
+		<div
+			class="wilds"
+			role="group"
+			aria-label="Extra locomotives"
+			style:left={`${closePosition.x + 18}px`}
+			style:top={`${closePosition.y - 13}px`}
+		>
+			<button
+				type="button"
+				disabled={chosenExtra === 0}
+				aria-label="Spend one locomotive fewer"
+				onclick={() => (extra = Math.max(0, chosenExtra - 1))}><MinusIcon size={11} weight="bold" /></button
+			>
+			<span class="wild-count" aria-live="polite"
+				><TrainPieceIcon color={routeColor('locomotive')} locomotive width={18} height={16} /><strong
+					>+{chosenExtra}</strong
+				></span
+			>
+			<button
+				type="button"
+				disabled={chosenExtra >= mostExtra}
+				aria-label="Spend one more locomotive"
+				onclick={() => (extra = Math.min(mostExtra, chosenExtra + 1))}><PlusIcon size={11} weight="bold" /></button
+			>
+		</div>
+	{/if}
 	{#if extras}
 		<div
 			class="extras"
@@ -347,6 +448,43 @@
 		border-radius: 50%;
 		background: #f7eed9;
 		box-shadow: inset 0 0 0 3px #5c4a2d;
+	}
+	.wilds {
+		position: absolute;
+		display: flex;
+		align-items: center;
+		gap: 3px;
+		height: 26px;
+		padding: 0 3px;
+		border: 1px solid var(--border-paper-strong);
+		border-radius: 13px;
+		background: var(--surface-ticket);
+		box-shadow: var(--shadow-paper);
+		pointer-events: auto;
+	}
+	.wilds button {
+		display: grid;
+		place-items: center;
+		width: 18px;
+		height: 18px;
+		padding: 0;
+		border: 0;
+		border-radius: 50%;
+		background: var(--surface-card-stock);
+		color: var(--ink-table);
+		cursor: pointer;
+	}
+	.wilds button:disabled {
+		opacity: 0.35;
+		cursor: default;
+	}
+	.wild-count {
+		display: flex;
+		align-items: center;
+		gap: 2px;
+	}
+	.wild-count strong {
+		font-size: 13px;
 	}
 	.close {
 		position: absolute;

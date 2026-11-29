@@ -1,12 +1,11 @@
 <script lang="ts">
-	import type { GameState, Route } from '@repo/shared';
-	import { bulletTrains, claimsAsBulletTrain } from '@repo/shared/mechanics/bullet-trains';
+	import { viewBulletTrains, viewClaimsAsBulletTrain, type PlayerView, type Route } from '@repo/game';
 	import { ROUTE_MARKER_WIDTH, type BoardLayout } from '$lib/game/board/layout';
 	import BulletTrainIcon from './BulletTrainIcon.svelte';
 
-	let { state, layout }: { state: GameState; layout: BoardLayout; viewerId: string } = $props();
-	const bulletRoutes = $derived(layout.map.routes.filter(route => claimsAsBulletTrain(state, route)));
-	const supply = $derived(bulletTrains(state).supply);
+	let { view, layout }: { view: PlayerView; layout: BoardLayout } = $props();
+	const bulletRoutes = $derived(layout.map.routes.filter(route => viewClaimsAsBulletTrain(view, route)));
+	const supply = $derived(viewBulletTrains(view).supply);
 
 	function marker(route: Route, index: number) {
 		const t = layout.routeMarkerT(route, index);
@@ -19,7 +18,7 @@
 
 <g class="bullet-trains" aria-hidden="true">
 	{#each bulletRoutes as route (route.id)}
-		{@const claimed = Boolean(state.claimedRoutes[route.id])}
+		{@const claimed = Boolean(view.claimedRoutes[route.id])}
 		{@const middle = Math.floor((route.length - 1) / 2)}
 		{#each Array(route.length) as _, index}
 			{@const m = marker(route, index)}

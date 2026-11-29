@@ -1,5 +1,15 @@
-import { routeColors, type BoardLayout } from '../../apps/ui/src/lib/game/board/layout';
+import type { BoardLayout } from '../../apps/ui/src/lib/game/board/layout';
+import { ROUTE_TOKENS } from '../../apps/ui/src/lib/design/tokens';
 import type { LayoutIssue } from '../../apps/ui/src/lib/game/board/layout-check';
+
+// Route colors are theme tokens; a standalone SVG for rsvg-convert needs their values.
+const theme = await Bun.file(new URL('../../apps/ui/src/routes/theme.css', import.meta.url)).text();
+const tokenValues = new Map([...theme.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map(match => [match[1]!, match[2]!.trim()]));
+const routeFill = (paint: keyof typeof ROUTE_TOKENS) => {
+	const value = tokenValues.get(ROUTE_TOKENS[paint]);
+	if (!value) throw new Error(`theme.css has no ${ROUTE_TOKENS[paint]}.`);
+	return value;
+};
 
 const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
@@ -16,7 +26,7 @@ export function boardSvg(layout: BoardLayout, terrainHref: string, issues: reado
 					b = layout.routePoint(route, t + 0.002);
 				const angle = (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
 				const locomotive = index < route.locomotives;
-				return `<rect x="${p.x - length / 2}" y="${p.y - 4.4}" width="${length}" height="8.8" rx="1" transform="rotate(${angle} ${p.x} ${p.y})" fill="${routeColors[route.color]}" stroke="${flagged.has(route.id) ? '#ff00d4' : locomotive ? '#111' : '#fff4d9'}" stroke-width="${flagged.has(route.id) ? 2.4 : locomotive ? 1.6 : 0.7}"/>`;
+				return `<rect x="${p.x - length / 2}" y="${p.y - 4.4}" width="${length}" height="8.8" rx="1" transform="rotate(${angle} ${p.x} ${p.y})" fill="${routeFill(route.color)}" stroke="${flagged.has(route.id) ? '#ff00d4' : locomotive ? '#111' : '#fff4d9'}" stroke-width="${flagged.has(route.id) ? 2.4 : locomotive ? 1.6 : 0.7}"/>`;
 			});
 			return `<path d="${layout.routeOutlinePath(route)}" stroke="#101819" stroke-opacity="0.45" stroke-width="13" fill="none" stroke-linecap="round"/>${cars.join('')}`;
 		})

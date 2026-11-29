@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { cityName, type DestinationTicket, type GameState } from '@repo/shared';
+	import { cityName, type DestinationTicket, type PlayerView } from '@repo/game';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
 	import CardsIcon from 'phosphor-svelte/lib/CardsIcon';
 	import TicketIcon from 'phosphor-svelte/lib/TicketIcon';
@@ -9,34 +9,21 @@
 	import PointsSeal from './PointsSeal.svelte';
 	import TrainPieceIcon from './TrainPieceIcon.svelte';
 	import { journalRows, type JournalRow } from './journal';
-	import { routeColors } from './board/layout';
+	import { routeColor, playerColor } from '$lib/design/tokens';
 
 	let {
-		state,
-		viewerId,
+		view,
 		onclose,
 		onpreview,
 		reduceMotion = false,
 	}: {
-		state: GameState;
-		viewerId: string;
+		view: PlayerView;
 		onclose: () => void;
 		reduceMotion?: boolean;
 		onpreview?: (value: { routeId?: string; ticket?: DestinationTicket } | undefined) => void;
 	} = $props();
-	const colors: Record<string, string> = {
-		red: '#ae3e32',
-		orange: '#bb6a25',
-		yellow: '#a17b16',
-		green: '#426a4c',
-		blue: '#296c92',
-		purple: '#795586',
-		black: '#343d40',
-		white: '#eee4cc',
-		locomotive: '#617077',
-	};
-	const ticketName = (ticket: DestinationTicket) => `${cityName(state, ticket.cityA)}–${cityName(state, ticket.cityB)}`;
-	let rows = $derived(journalRows(state, viewerId));
+	const ticketName = (ticket: DestinationTicket) => `${cityName(view, ticket.cityA)}–${cityName(view, ticket.cityB)}`;
+	const rows = $derived(journalRows(view));
 	function preview(row: JournalRow) {
 		onpreview?.(row.routeId ? { routeId: row.routeId } : row.tickets?.[0] ? { ticket: row.tickets[0] } : undefined);
 	}
@@ -61,7 +48,7 @@
 		<h2><BookOpenIcon size={22} /> Logbook</h2>
 		<button class="close" onclick={close} aria-label="Close logbook"><XIcon size={20} /></button>
 	</header>
-	<div class="pages" tabindex="0" role="region" aria-label="Recent turns">
+	<div class="pages" role="region" aria-label="Recent turns">
 		{#each rows as row (row.id)}
 			<div class="entry" class:quiet={row.kind === 'note'}>
 				<button
@@ -73,7 +60,7 @@
 					onblur={() => onpreview?.(undefined)}
 					onclick={() => preview(row)}
 				>
-					{#if row.player}<strong style:color={colors[row.player.color]}>{row.player.name}</strong>{/if}
+					{#if row.player}<strong style:color={playerColor(row.player.color, 'ink')}>{row.player.name}</strong>{/if}
 					<span>{row.text}</span>
 					{#if row.cards}<span class="pieces"
 							>{#each row.cards as card}<span
@@ -81,7 +68,7 @@
 									role="img"
 									aria-label={card === 'deck' ? 'blind train card' : `${card} train card`}
 									>{#if card === 'deck'}<CardsIcon size={22} />{:else}<TrainPieceIcon
-											color={card === 'locomotive' ? '#405e65' : routeColors[card]}
+											color={routeColor(card)}
 											locomotive={card === 'locomotive'}
 											width={25}
 											height={21}
@@ -97,7 +84,7 @@
 										: `${row.payment.cars} ${row.payment.color} ${row.payment.cars === 1 ? 'car' : 'cars'}`}
 								>
 									{#if row.payment.cars !== undefined}<b>{row.payment.cars}</b>{/if}<TrainPieceIcon
-										color={routeColors[row.payment.color]}
+										color={routeColor(row.payment.color)}
 										width={25}
 										height={21}
 									/>

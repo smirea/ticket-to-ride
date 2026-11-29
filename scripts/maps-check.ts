@@ -2,25 +2,36 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
 	GAME_MAPS,
-	applyGameAction,
-	chooseBotAction,
+	PLAYER_COLORS,
+	chooseBotCommand,
 	createGame,
+	createGameSession,
+	createRecording,
+	findRoutePath,
 	formatGameEvent,
 	getGameMap,
-	parseGameAction,
-	replayGame,
+	isGameOver,
+	jsonEqual,
+	parseSave,
+	recordStep,
+	replayRecording,
+	toSave,
+	validateCommand,
+	viewFor,
+	violations,
+	type GameRecording,
 	type GameState,
-	type RoomState,
-} from '../packages/shared/src';
-import { findRoutePath } from '../packages/shared/src/route-graph';
-import { projectRoomForViewer } from '../apps/server/src/room-projection';
+} from '@repo/game';
+import { projectRoomSnapshot, type InternalRoomState } from '../apps/server/src/projection';
 import { boardArt } from '../apps/ui/src/lib/maps';
 import { atlasPlace } from '../apps/ui/src/lib/maps/atlas';
 import { boardLayout } from '../apps/ui/src/lib/game/board/layout';
 import { layoutIssues } from '../apps/ui/src/lib/game/board/layout-check';
 
 // Usage: bun run maps:check [map-id ...] [--games=<per player count>]
-// Plays seeded all-bot games at every supported player count and checks what a finished map needs.
+// Plays seeded all-bot games at every supported player count and checks what a finished map needs: every step keeps
+// the conservation invariants, the recording replays to the same result, the save parses back, and every seat's view
+// and room snapshot serialize without the seed.
 const args = process.argv.slice(2);
 const games = Number(args.find(arg => arg.startsWith('--games='))?.slice(8) ?? 25);
 const ids = args.filter(arg => !arg.startsWith('--'));
@@ -34,6 +45,7 @@ const CORE_EVENTS = new Set([
 	'draw-face-up',
 	'draw-train-deck',
 	'claim-route',
+	'market-reset',
 	'final-round',
 	'pass',
 	'game-over',
@@ -45,38 +57,61 @@ function check(ok: boolean, message: string) {
 	console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${message}`);
 }
 
-function play(mapId: string, players: number, seed: string) {
-	let state = createGame({ mapId, seed, botCount: players - 1 });
-	state.players.forEach(player => (player.isBot = true));
+type Played = { state: GameState; recording: GameRecording; error?: string };
+
+function play(mapId: string, players: number, seed: string): Played {
+	const initial = createGame({
+		mapId,
+		seed,
+		players: Array.from({ length: players }, (_, index) => ({
+			id: `p${index + 1}`,
+			name: `Bot ${index + 1}`,
+			color: PLAYER_COLORS[index]!,
+			isBot: true,
+		})),
+	});
+	const session = createGameSession({ state: initial });
+	let recording = createRecording(initial);
+	const done = (error?: string): Played => ({ state: session.state, recording, ...(error ? { error } : {}) });
 	for (let step = 0; step < 4000; step++) {
-		if (state.phase.type === 'game-over') return { state, error: undefined };
-		const action = chooseBotAction(state);
-		if (!action) return { state, error: `bots had no move in phase ${state.phase.type} at step ${step}` };
-		const parsed = parseGameAction(mapId, JSON.parse(JSON.stringify(action)));
-		if (JSON.stringify(parsed) !== JSON.stringify(action)) {
-			return { state, error: `server parsing changed ${JSON.stringify(action)} into ${JSON.stringify(parsed)}` };
-		}
-		const result = applyGameAction(state, action);
-		if (!result.ok) return { state, error: `bot action ${JSON.stringify(action)} failed: ${result.error}` };
-		state = result.state;
+		if (isGameOver(session.state)) return done();
+		const cmd = chooseBotCommand(session.state);
+		if (!cmd) return done(`bots had no move at step ${step}`);
+		const parsed = validateCommand(mapId, cmd.playerId, JSON.parse(JSON.stringify(cmd)));
+		if (!jsonEqual(parsed, cmd))
+			return done(`server parsing changed ${JSON.stringify(cmd)} into ${JSON.stringify(parsed)}`);
+		const before = session.state;
+		const result = session.dispatch(cmd);
+		if (!result.ok) return done(`bot command ${JSON.stringify(cmd)} failed: ${result.error}`);
+		recording = recordStep(recording, cmd, before, session.state);
+		const problems = violations(session.state);
+		if (problems.length) return done(`step ${step} (${cmd.type}) broke invariants: ${problems.join('; ')}`);
 	}
-	return { state, error: 'game did not finish in 4000 actions' };
+	return done('game did not finish in 4000 commands');
 }
 
-function room(game: GameState): RoomState {
+function room(game: GameState): InternalRoomState {
 	return {
-		version: 1,
+		version: 2,
 		code: 'CHECKS',
 		revision: 1,
-		phase: 'playing',
+		phase: 'finished',
 		hostId: game.players[0]!.id,
-		players: [],
-		settings: { mapId: game.mapId, maxPlayers: 5, seed: game.seed },
+		players: game.players.map(player => ({
+			id: player.id,
+			name: player.name,
+			color: player.color,
+			ready: true,
+			status: 'active',
+			joinedAt: '',
+		})),
+		settings: { mapId: game.mapId, maxPlayers: game.players.length as 2 | 3 | 4 | 5, customSeed: false },
+		seed: game.seed,
 		game,
 		createdAt: '',
 		updatedAt: '',
 		finishedAt: null,
-		finishedReason: null,
+		finishedReason: 'game-over',
 	};
 }
 
@@ -126,26 +161,36 @@ for (const mapId of ids.length ? ids : GAME_MAPS.map(map => map.id)) {
 		let errors: string[] = [];
 		for (let game = 0; game < games; game++) {
 			const seed = `${mapId}-${players}-${game}`;
-			const { state, error } = play(mapId, players, seed);
+			const { state, recording, error } = play(mapId, players, seed);
 			if (error) {
 				errors.push(`${seed}: ${error}`);
 				continue;
 			}
-			const replay = replayGame(
-				{ mapId, seed, players: state.players.map(({ id, name, color, isBot }) => ({ id, name, color, isBot })) },
-				state.history,
-			);
-			if (!replay.ok || JSON.stringify(replay.state.finalResults) !== JSON.stringify(state.finalResults)) {
-				errors.push(`${seed}: replay diverged${replay.ok ? '' : `: ${replay.error}`}`);
-			}
-			const garbled = state.events
-				.map(event => formatGameEvent(event, state))
-				.find(text => /\[object|undefined|NaN/.test(text));
-			if (garbled) errors.push(`${seed}: logbook text "${garbled}"`);
 			try {
-				for (const player of state.players) JSON.stringify(projectRoomForViewer(room(state), player.id));
+				const replay = replayRecording(recording);
+				if (replay.stepCount !== recording.steps.length || !jsonEqual(replay.state, state)) {
+					errors.push(`${seed}: replay diverged`);
+				}
 			} catch (cause) {
-				errors.push(`${seed}: redaction threw ${String(cause)}`);
+				errors.push(`${seed}: ${String(cause)}`);
+			}
+			try {
+				parseSave(JSON.parse(JSON.stringify(toSave(state))));
+			} catch (cause) {
+				errors.push(`${seed}: the finished save does not parse: ${String(cause)}`);
+			}
+			for (const player of state.players) {
+				try {
+					const view = viewFor(state, player.id);
+					const garbled = view.events
+						.map(event => formatGameEvent(event, view))
+						.find(text => /\[object|undefined|NaN/.test(text));
+					if (garbled) errors.push(`${seed}: logbook text "${garbled}"`);
+					const snapshot = JSON.stringify(projectRoomSnapshot(room(state), player.id));
+					if (snapshot.includes(seed)) errors.push(`${seed}: ${player.id}'s room snapshot shows the seed`);
+				} catch (cause) {
+					errors.push(`${seed}: projecting ${player.id}'s view threw ${String(cause)}`);
+				}
 			}
 			for (const result of state.finalResults ?? []) {
 				scores.push(result.finalScore);

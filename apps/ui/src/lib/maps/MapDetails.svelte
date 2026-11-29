@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { getGameMap } from '@repo/shared';
+	import { getGameMap } from '@repo/game';
 	import { boardArt } from '.';
 	import BoardPreview from './BoardPreview.svelte';
 

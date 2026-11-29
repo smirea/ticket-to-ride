@@ -1,4 +1,4 @@
-import { GAME_MAPS } from '@repo/shared';
+import { GAME_MAPS } from '@repo/game';
 import { ART } from './registry';
 import type { BoardArt } from './types';
 

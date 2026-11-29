@@ -1,11 +1,18 @@
-import { canClaimRoute, type GameState, type Route } from '@repo/shared';
-import { doublingTerms } from '@repo/shared/mechanics/terrain-cards';
-import { routePayments } from '$lib/game/route-payments';
+import { viewDoublingTerms, viewReject, viewRoutePayments, type PlayerView, type Route } from '@repo/game';
 
 // Whether some payment the viewer could choose still leaves room to double the route.
-export function canDouble(state: GameState, viewerId: string, route: Route): boolean {
-	const options = { terrain: { locomotives: doublingTerms(state, viewerId, route).minLocomotives } };
-	return routePayments(state, viewerId, route).some(
-		payment => canClaimRoute(state, viewerId, route.id, payment.color, payment.wilds, options).ok,
+export function canDouble(view: PlayerView, route: Route): boolean {
+	if (!view.viewerId) return false;
+	const options = { terrain: { locomotives: viewDoublingTerms(view, route).minLocomotives } };
+	return viewRoutePayments(view, route.id).some(
+		payment =>
+			viewReject(view, {
+				type: 'claim-route',
+				playerId: view.viewerId!,
+				routeId: route.id,
+				paymentColor: payment.paymentColor,
+				locomotives: payment.locomotives,
+				options,
+			}) === null,
 	);
 }

@@ -1,18 +1,13 @@
-import { getGameMap, type City, type GameMap, type Route } from '@repo/shared';
+import { getGameMap, PLAYER_COLORS, type City, type GameMap, type PlayerColor, type Route } from '@repo/game';
+import { playerColor, routeColor, ROUTE_TOKENS, type RoutePaint } from '../../design/tokens';
 import { boardArt, type BoardArt, type Point } from '../../maps';
 
-export const routeColors = {
-	red: '#d4483d',
-	orange: '#dc8831',
-	yellow: '#e0be32',
-	green: '#359267',
-	blue: '#318fc4',
-	purple: '#a362ba',
-	black: '#343e43',
-	white: '#f4edd9',
-	gray: '#9b9f94',
-};
-export const playerColors = { red: '#cf201e', blue: '#047ac1', green: '#19854b', yellow: '#efb900', black: '#343c43' };
+export const routeColors: Record<Route['color'], string> = Object.fromEntries(
+	Object.keys(ROUTE_TOKENS).map(paint => [paint, routeColor(paint as RoutePaint)]),
+) as Record<Route['color'], string>;
+export const playerColors: Record<PlayerColor, string> = Object.fromEntries(
+	PLAYER_COLORS.map(color => [color, playerColor(color)]),
+) as Record<PlayerColor, string>;
 export const ROUTE_MARKER_WIDTH = 8.8;
 export const ROUTE_MARKER_GAP = 0.9;
 // The USA board's width; other boards are scaled so their cars come out about as long as the USA's.

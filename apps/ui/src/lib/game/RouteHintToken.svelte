@@ -1,5 +1,5 @@
 <script module lang="ts">
-	import type { TrainColor } from '@repo/shared';
+	import type { TrainColor } from '@repo/game';
 
 	export type RouteHint = { points: number; cars?: number; color?: TrainColor; wilds?: number; unavailable?: boolean };
 	export const routeHintWidth = (hint: RouteHint) =>
@@ -10,7 +10,7 @@
 	import { scale } from 'svelte/transition';
 	import PointsSeal from './PointsSeal.svelte';
 	import TrainPieceIcon from './TrainPieceIcon.svelte';
-	import { routeColors } from './board/layout';
+	import { routeColor } from '$lib/design/tokens';
 	let {
 		hints,
 		pointer = 'down',
@@ -43,7 +43,7 @@
 			{:else}
 				{#if hint.cars && hint.color}
 					<text y="0" dy=".35em">{hint.cars}</text>
-					<g transform="translate(12 -10)"><TrainPieceIcon color={routeColors[hint.color]} width={22} height={20} /></g>
+					<g transform="translate(12 -10)"><TrainPieceIcon color={routeColor(hint.color)} width={22} height={20} /></g>
 				{/if}
 				{#if hint.wilds}
 					{@const offset = hint.cars ? 40 : 0}

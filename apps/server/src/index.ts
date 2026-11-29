@@ -1,28 +1,27 @@
-import env from '@repo/shared/env';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { createRequestHandler } from './app';
+import { loadConfig } from './config';
 import { RoomService } from './room-service';
 import { RoomStore } from './room-store';
 import { RoomStreams } from './room-streams';
 
-const uiBuildPath = new URL('../../ui/build/', import.meta.url);
-const databasePath =
-	process.env.ROOM_DATABASE_PATH ?? fileURLToPath(new URL('../.cache/ticket-to-ride.sqlite', import.meta.url));
-if (databasePath !== ':memory:') mkdirSync(dirname(databasePath), { recursive: true });
+const config = loadConfig();
+if (config.databasePath !== ':memory:') mkdirSync(dirname(config.databasePath), { recursive: true });
 
-const store = new RoomStore(databasePath);
+const store = new RoomStore(config.databasePath);
 const streams = new RoomStreams();
-const service = new RoomService(store, streams);
-const fetch = createRequestHandler({ service, uiBuildPath });
+const service = new RoomService(store, streams, { enableDebugSeeds: config.enableDebugSeeds });
+const fetch = createRequestHandler({ service, uiBuildPath: config.uiBuildPath });
 
 const server = Bun.serve({
-	development: process.env.NODE_ENV !== 'production',
+	development: config.development,
 	idleTimeout: 120,
 	maxRequestBodySize: 64 * 1024,
-	port: env.PORT,
+	port: config.port,
 	fetch,
 });
 
-console.log(`server listening on http://${server.hostname}:${server.port}`);
+console.log(
+	`server listening on http://${server.hostname}:${server.port}${config.enableDebugSeeds ? ' (debug seeds on)' : ''}`,
+);

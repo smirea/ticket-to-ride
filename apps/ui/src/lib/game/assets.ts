@@ -1,4 +1,4 @@
-import type { PlayerColor } from '@repo/shared';
+import type { PlayerColor } from '@repo/game';
 
 const root = '/game-assets/whimsical-1800s';
 

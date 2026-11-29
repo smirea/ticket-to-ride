@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { TrainColor } from '@repo/shared';
+	import type { TrainColor } from '@repo/game';
 	import TrainCard from './TrainCard.svelte';
 
 	// A small overlapping row of the cards a payment spends, for payment buttons in mechanic panels.

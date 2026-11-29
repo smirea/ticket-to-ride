@@ -1,29 +1,33 @@
 <script lang="ts">
-	import { claimScore, type ClaimOptions, type GameState, type Route } from '@repo/shared';
-	import { doublingTerms, TERRAIN_NAMES } from '@repo/shared/mechanics/terrain-cards';
+	import {
+		TERRAIN_NAMES,
+		viewClaimScore,
+		viewDoublingTerms,
+		type ClaimOptions,
+		type PlayerView,
+		type Route,
+	} from '@repo/game';
 	import { onMount } from 'svelte';
 	import TerrainCard from './TerrainCard.svelte';
 	import { canDouble } from './doubling';
 
 	let {
-		state,
-		viewerId,
+		view,
 		route,
 		value,
 		onchange,
 	}: {
-		state: GameState;
-		viewerId: string;
+		view: PlayerView;
 		route: Route;
 		value: ClaimOptions;
 		onchange: (value: ClaimOptions) => void;
 	} = $props();
-	const terms = $derived(doublingTerms(state, viewerId, route));
-	const possible = $derived(canDouble(state, viewerId, route));
+	const terms = $derived(viewDoublingTerms(view, route));
+	const possible = $derived(canDouble(view, route));
 	const cards = $derived(Math.max(0, terms.required - terms.minLocomotives));
 	const name = $derived(TERRAIN_NAMES[terms.terrain]);
 	const reason = $derived(
-		terms.held + (state.players.find(player => player.id === viewerId)?.hand.locomotive ?? 0) < terms.rivalMost
+		terms.held + (view.self?.hand.locomotive ?? 0) < terms.rivalMost
 			? `A rival holds ${terms.rivalMost} ${name}`
 			: `Needs ${Math.max(terms.required, terms.rivalMost)} ${name}`,
 	);
@@ -44,7 +48,7 @@
 	{#if possible}
 		<label>
 			<input type="checkbox" checked={on} onchange={event => toggle(event.currentTarget.checked)} />
-			<span class="title">Double to {claimScore(state, route, { terrain: { locomotives: 0 } })} points</span>
+			<span class="title">Double to {viewClaimScore(view, route, { terrain: { locomotives: 0 } })} points</span>
 			<small
 				>{[
 					cards ? `${cards} ${name}` : '',

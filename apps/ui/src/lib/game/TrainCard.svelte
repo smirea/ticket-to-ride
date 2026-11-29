@@ -1,18 +1,8 @@
 <script lang="ts">
-	import type { TrainCard } from '@repo/shared';
+	import type { TrainCard } from '@repo/game';
+	import { cardColor } from '$lib/design/tokens';
 	import ColorSymbol from './ColorSymbol.svelte';
 	let { color, count, back = false }: { color?: TrainCard; count?: number; back?: boolean } = $props();
-	const hues = {
-		red: '#c13f36',
-		orange: '#db852b',
-		yellow: '#e1ba35',
-		green: '#437550',
-		blue: '#347ba7',
-		purple: '#895699',
-		black: '#424340',
-		white: '#eee5cc',
-		locomotive: '#354b55',
-	};
 </script>
 
 <span
@@ -22,7 +12,7 @@
 	class:ink={color === 'black'}
 	class:ivory={color === 'white'}
 	class:light={color === 'white' || color === 'yellow'}
-	style:--card-color={color ? hues[color] : '#203f54'}
+	style:--card-color={cardColor(color ?? 'back')}
 >
 	{#if back}
 		<img src="/game-assets/atlas/card-back-v2.webp" alt="" draggable="false" />

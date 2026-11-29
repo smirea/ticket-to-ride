@@ -1,9 +1,8 @@
 <script lang="ts">
-	import type { GameState, Player } from '@repo/shared';
-	import { shareCount } from '@repo/shared/mechanics/stocks';
+	import { viewShareCount, type PlayerView, type PublicPlayerView } from '@repo/game';
 
-	let { state, player }: { state: GameState; player: Player } = $props();
-	const count = $derived(shareCount(state, player.id));
+	let { view, player }: { view: PlayerView; player: PublicPlayerView } = $props();
+	const count = $derived(viewShareCount(view, player.id));
 </script>
 
 {#if count}

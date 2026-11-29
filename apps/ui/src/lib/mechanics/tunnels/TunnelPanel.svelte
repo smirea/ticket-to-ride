@@ -1,28 +1,21 @@
 <script lang="ts">
-	import {
-		currentPlayer,
-		routeName,
-		tunnelPayment,
-		type GameAction,
-		type GameState,
-		type TrainCard as Card,
-	} from '@repo/shared';
+	import { routeName, tunnelPaymentForHand, type TrainCard as Card, type TunnelFrame } from '@repo/game';
 	import CardPayment from '$lib/game/CardPayment.svelte';
 	import TrainCard from '$lib/game/TrainCard.svelte';
-	let {
-		state: gameState,
-		viewerId,
-		send,
-		disabled,
-	}: { state: GameState; viewerId: string; send: (action: GameAction) => unknown; disabled: boolean } = $props();
-	const phase = $derived(gameState.phase.type === 'tunnel' ? gameState.phase : undefined);
-	const mine = $derived(currentPlayer(gameState).id === viewerId);
+	import type { ActionProps } from '..';
+	let { view, send, disabled }: ActionProps = $props();
+	const phase = $derived(
+		view.phase.type === 'mechanic' && view.phase.frame.t === 'wait-tunnel'
+			? (view.phase.frame as TunnelFrame)
+			: undefined,
+	);
+	const mine = $derived(view.currentPlayerId === view.viewerId);
 	// Each way to pay the extra cards, from fewest locomotives up.
 	const payments = $derived.by(() => {
-		if (!phase || !mine) return [];
-		const player = currentPlayer(gameState);
+		const hand = view.self?.hand;
+		if (!phase || !mine || !hand) return [];
 		return Array.from({ length: phase.extra + 1 }, (_, locomotives) => locomotives).filter(
-			locomotives => typeof tunnelPayment(phase, player, locomotives) !== 'string',
+			locomotives => typeof tunnelPaymentForHand(phase, hand, locomotives) !== 'string',
 		);
 	});
 	const matches = (card: Card) =>
@@ -31,7 +24,7 @@
 
 {#if phase}
 	<section class="tunnel-panel" aria-label="Tunnel">
-		<p class="route">{routeName(gameState, phase.claim.routeId)}</p>
+		<p class="route">{routeName(view, phase.claim.routeId)}</p>
 		<div class="revealed" aria-label="Revealed cards">
 			{#each phase.revealed as card, index (index)}
 				<span class="card" class:match={matches(card)}><TrainCard color={card} /></span>

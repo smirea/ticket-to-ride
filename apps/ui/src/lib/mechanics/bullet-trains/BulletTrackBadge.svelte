@@ -1,10 +1,9 @@
 <script lang="ts">
-	import type { GameState, Player } from '@repo/shared';
-	import { bulletTrains } from '@repo/shared/mechanics/bullet-trains';
+	import { viewBulletTrains, type PlayerView, type PublicPlayerView } from '@repo/game';
 	import BulletTrainIcon from './BulletTrainIcon.svelte';
 
-	let { state, player }: { state: GameState; player: Player } = $props();
-	const progress = $derived(bulletTrains(state).progress[player.id] ?? 0);
+	let { view, player }: { view: PlayerView; player: PublicPlayerView } = $props();
+	const progress = $derived(viewBulletTrains(view).progress[player.id] ?? 0);
 </script>
 
 <span class="bullet-track" aria-label={`${progress} on the bullet track`} title="Bullet track">

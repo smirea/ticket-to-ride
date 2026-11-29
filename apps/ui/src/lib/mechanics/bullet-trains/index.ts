@@ -1,4 +1,4 @@
-import { claimsAsBulletTrain } from '@repo/shared/mechanics/bullet-trains';
+import { viewClaimsAsBulletTrain } from '@repo/game';
 import type { MechanicUi } from '..';
 import BulletTrackBadge from './BulletTrackBadge.svelte';
 import BulletTrainLayer from './BulletTrainLayer.svelte';
@@ -6,5 +6,5 @@ import BulletTrainLayer from './BulletTrainLayer.svelte';
 export const bulletTrainsUi: MechanicUi = {
 	RouteLayer: BulletTrainLayer,
 	PlayerBadge: BulletTrackBadge,
-	drawsClaim: claimsAsBulletTrain,
+	drawsClaim: viewClaimsAsBulletTrain,
 };

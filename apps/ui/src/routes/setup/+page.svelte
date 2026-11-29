@@ -4,7 +4,9 @@
 	import Brand from '$lib/game/Brand.svelte';
 	import MapAtlas from '$lib/maps/MapAtlas.svelte';
 	import MapDetails from '$lib/maps/MapDetails.svelte';
-	import { DEFAULT_MAP_ID, findGameMap, getGameMap } from '@repo/shared';
+	import { hasSoloSave } from '$lib/session/solo-save';
+	import { debugId, DEBUG_ID_PARAM, preserveDebugId } from '$lib/session/storage';
+	import { DEFAULT_MAP_ID, findGameMap, getGameMap } from '@repo/game';
 	import { onMount } from 'svelte';
 
 	let hasSavedGame = $state(false);
@@ -23,10 +25,10 @@
 		replaceState(url, page.state);
 	}
 
+	const tabId = debugId();
+
 	onMount(() => {
-		try {
-			hasSavedGame = Boolean(localStorage.getItem('ticket-to-ride:single-player:v1'));
-		} catch {}
+		hasSavedGame = hasSoloSave();
 	});
 </script>
 
@@ -35,7 +37,7 @@
 </svelte:head>
 
 <main>
-	<nav><Brand /><a class="back" href="/">← Home</a></nav>
+	<nav><Brand href={preserveDebugId('/')} /><a class="back" href={preserveDebugId('/')}>← Home</a></nav>
 	<div class="layout">
 		<section class="atlas-panel" aria-labelledby="atlas-title">
 			<p class="eyebrow">Single player</p>
@@ -44,6 +46,7 @@
 			<form action="/game" method="get">
 				<input type="hidden" name="new" value="1" />
 				<input type="hidden" name="map" value={mapId} />
+				{#if tabId}<input type="hidden" name={DEBUG_ID_PARAM} value={tabId} />{/if}
 				<label>
 					<span>Your name</span>
 					<input name="name" value="You" maxlength="24" autocomplete="nickname" required />
@@ -51,14 +54,16 @@
 				<label>
 					<span>Rival conductors</span>
 					<select name="bots" bind:value={rivals}>
-						{#each rivalCounts as count}
+						{#each rivalCounts as count (count)}
 							<option value={count}>{count} {count === 1 ? 'rival' : 'rivals'}</option>
 						{/each}
 					</select>
 				</label>
 				<button type="submit">Deal the tickets <span aria-hidden="true">→</span></button>
 				{#if hasSavedGame}
-					<p class="saved">This replaces your saved journey. <a href="/game">Continue it instead</a></p>
+					<p class="saved">
+						This replaces your saved journey. <a href={preserveDebugId('/game')}>Continue it instead</a>
+					</p>
 				{/if}
 			</form>
 		</section>
@@ -73,8 +78,8 @@
 	main {
 		min-height: 100svh;
 		padding-bottom: 3rem;
-		background: #f7f3e9;
-		color: #142d3e;
+		background: var(--surface-page);
+		color: var(--ink-primary);
 	}
 	nav {
 		display: flex;
@@ -82,10 +87,10 @@
 		justify-content: space-between;
 		gap: 1rem;
 		padding: 1.2rem clamp(1.25rem, 4vw, 3.5rem);
-		border-bottom: 1px solid #dcd6c7;
+		border-bottom: 1px solid var(--border-page);
 	}
 	.back {
-		color: #667076;
+		color: var(--ink-muted);
 		font-size: 0.78rem;
 		font-weight: 700;
 		text-decoration: none;
@@ -100,7 +105,7 @@
 	}
 	.eyebrow {
 		margin: 0 0 0.6rem;
-		color: #a34a3d;
+		color: var(--action-rail-ink);
 		font-size: 0.7rem;
 		font-weight: 800;
 		letter-spacing: 0.15em;
@@ -108,18 +113,16 @@
 	}
 	h1 {
 		margin: 0 0 1.25rem;
-		font:
-			400 clamp(2.2rem, 3.6vw, 3.4rem) / 1.02 Georgia,
-			serif;
+		font: 400 clamp(2.2rem, 3.6vw, 3.4rem) / 1.02 var(--font-serif);
 		letter-spacing: -0.04em;
 	}
 	.details-panel {
 		display: grid;
 		padding: clamp(1.25rem, 2.4vw, 2rem);
-		border: 1px solid #d8d0bf;
+		border: 1px solid var(--border-paper);
 		border-radius: 0.6rem;
-		background: #fffcf5;
-		box-shadow: 0 12px 35px #75613f12;
+		background: var(--surface-paper);
+		box-shadow: var(--shadow-print);
 	}
 	form {
 		display: grid;
@@ -133,7 +136,7 @@
 		gap: 0.45rem;
 	}
 	label > span {
-		color: #637076;
+		color: var(--ink-muted);
 		font-size: 0.68rem;
 		font-weight: 800;
 		letter-spacing: 0.08em;
@@ -143,16 +146,16 @@
 	select {
 		width: 100%;
 		min-height: 44px;
-		border: 1px solid #cfc7b6;
+		border: 1px solid var(--border-field);
 		border-radius: 0.35rem;
 		padding: 0.7rem 0.85rem;
-		background: #fffef9;
-		color: #142d3e;
+		background: var(--surface-field);
+		color: var(--ink-primary);
 		font: inherit;
 	}
 	input:focus,
 	select:focus {
-		outline: 2px solid #698ba3;
+		outline: 2px solid var(--signal-focus);
 		outline-offset: 2px;
 	}
 	button {
@@ -164,8 +167,8 @@
 		border: 0;
 		border-radius: 0.4rem;
 		padding: 1rem;
-		background: #b6493d;
-		color: white;
+		background: var(--action-rail);
+		color: var(--ink-on-dark);
 		font-weight: 750;
 		cursor: pointer;
 		transition:
@@ -174,22 +177,27 @@
 	}
 	button:hover {
 		transform: translateY(-2px);
-		box-shadow: 0 7px 16px #64523b20;
+		box-shadow: var(--shadow-lifted);
 	}
 	.saved {
 		grid-column: 1 / -1;
 		margin: 0;
-		color: #647077;
+		color: var(--ink-muted);
 		font-size: 0.78rem;
 		text-align: center;
 	}
 	.saved a {
-		color: #a34a3d;
+		color: var(--action-rail-ink);
 		font-weight: 700;
 	}
-	@media (max-width: 1100px) and (orientation: portrait) {
+	@media (max-width: 1100px) and (orientation: portrait), (max-width: 760px) {
 		.layout {
-			grid-template-columns: 1fr;
+			grid-template-columns: minmax(0, 1fr);
+		}
+	}
+	@media (max-width: 760px) {
+		form {
+			grid-template-columns: minmax(0, 1fr);
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {

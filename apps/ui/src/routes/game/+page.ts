@@ -1,4 +1,4 @@
-import { DEFAULT_MAP_ID, findGameMap } from '@repo/shared';
+import { DEFAULT_MAP_ID, findGameMap } from '@repo/game';
 import type { PageLoad } from './$types';
 
 export const load: PageLoad = ({ url }) => {

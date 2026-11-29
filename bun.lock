@@ -14,9 +14,16 @@
         "playwright-core": "^1.65.0",
       },
     },
+    "apps/playtest": {
+      "name": "@repo/playtest",
+      "dependencies": {
+        "@repo/game": "workspace:*",
+      },
+    },
     "apps/server": {
       "name": "@repo/server",
       "dependencies": {
+        "@repo/game": "workspace:*",
         "@repo/shared": "workspace:*",
       },
     },
@@ -25,6 +32,7 @@
       "dependencies": {
         "@fontsource/barlow": "^5.3.0",
         "@fontsource/barlow-condensed": "^5.3.0",
+        "@repo/game": "workspace:*",
         "@repo/shared": "workspace:*",
         "@sveltejs/adapter-static": "^3.0.9",
         "@sveltejs/kit": "^2.48.4",
@@ -39,9 +47,16 @@
         "typescript": "^7.0.2",
       },
     },
+    "packages/game": {
+      "name": "@repo/game",
+      "dependencies": {
+        "immer": "^11.2.10",
+      },
+    },
     "packages/shared": {
       "name": "@repo/shared",
       "dependencies": {
+        "@repo/game": "workspace:*",
         "zod": "^4.4.3",
       },
     },
@@ -190,6 +205,10 @@
     "@oxlint/binding-win32-x64-msvc": ["@oxlint/binding-win32-x64-msvc@1.94.0", "", { "os": "win32", "cpu": "x64" }, "sha512-I3eZdd4bemIJQDNv9XDV/FEofDxIoN32tzCv98wIgLdW05EqxZb5hF4AwPrRzHD/dQhl0n7KgPy5AQPfM0HWrA=="],
 
     "@polka/url": ["@polka/url@1.0.0-next.29", "", {}, "sha512-wwQAWhWSuHaag8c4q/KN/vCoeOJYshAIvMQwD4GpSb3OiZklFfvAgmj0VCBBImRpuF/aFgIRzllXlVX93Jevww=="],
+
+    "@repo/game": ["@repo/game@workspace:packages/game"],
+
+    "@repo/playtest": ["@repo/playtest@workspace:apps/playtest"],
 
     "@repo/server": ["@repo/server@workspace:apps/server"],
 
@@ -392,6 +411,8 @@
     "graceful-fs": ["graceful-fs@4.2.11", "", {}, "sha512-RbJ5/jmFcNNCcDV5o9eTnBLJ/HszWV0P73bc+Ff4nS/rJj+YaS6IGyiOL0VoBYX+l1Wrl3k63h/KrH+nhJ0XvQ=="],
 
     "has-flag": ["has-flag@4.0.0", "", {}, "sha512-EykJT/Q1KjTWctppgIAgfSO0tKVuZUjhgMr17kqTumMl6Afv3EISleU7qZUzoXDFTAHTDC4NOoG/ZxU3EvlMPQ=="],
+
+    "immer": ["immer@11.2.13", "", {}, "sha512-APCAndbWjj/fqxe7EXYq1TesdC30XCMPifhd0lyGVELvwLu6d5URaTzdvm6TX78NmuuuMa0/Nxv/D7BcXx5NnQ=="],
 
     "is-fullwidth-code-point": ["is-fullwidth-code-point@3.0.0", "", {}, "sha512-zymm5+u+sCsSWyD9qNaejV3DFvhCKclKdizYaJUuHA83RLjb7nSuGnddCHGv0hk+KY7BMAlsWeK4Ueg6EV6XQg=="],
 

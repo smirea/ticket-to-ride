@@ -1,4 +1,4 @@
-import { GAME_MAPS } from '@repo/shared';
+import { GAME_MAPS } from '@repo/game';
 import atlas from '../../../static/game-assets/atlas/world-atlas.json';
 
 export const ATLAS_IMAGE = '/game-assets/atlas/world-atlas.webp';

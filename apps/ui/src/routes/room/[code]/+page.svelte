@@ -1,198 +1,176 @@
 <script lang="ts">
-	import { RoomActionOutbox } from '$lib/room-action-outbox';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import Brand from '$lib/game/Brand.svelte';
 	import GameText from '$lib/game/GameText.svelte';
 	import GameScreen from '$lib/game/GameScreen.svelte';
 	import { playerPortraitAssets } from '$lib/game/assets';
+	import { playerColor as railwayColor } from '$lib/design/tokens';
 	import { fly } from 'svelte/transition';
+	import { RoomActionOutbox } from '$lib/session/outbox';
 	import {
 		abandonRoom,
-		getClientId,
 		getRoom,
+		getStoredPlayerId,
+		hasSessionCredentials,
 		leaveRoom as leaveRoomRequest,
 		loadPlayerProfile,
 		normalizeRoomCode,
 		preserveDebugId,
 		removeRoomPlayer,
 		RoomApiError,
-		roomEventsUrl,
 		savePlayerProfile,
 		setRoomReady,
 		startRoom,
 		submitRoomAction,
 		updateRoomSettings,
-	} from '$lib/multiplayer-client';
-	import {
-		DEFAULT_MAP_ID,
-		getGameMap,
-		type GameAction,
-		type RoomEvent,
-		type RoomPlayer,
-		type RoomSettings,
-		type RoomState,
-	} from '@repo/shared';
+	} from '$lib/session/room-client';
+	import { openRoomStream, type RoomStream, type RoomStreamStatus } from '$lib/session/room-stream';
+	import { debugId, keyValueStore } from '$lib/session/storage';
+	import { DEFAULT_MAP_ID, getGameMap, type AnimationCue, type ClientCommand } from '@repo/game';
+	import type { MaxPlayers, RoomPlayer, RoomSnapshot } from '@repo/shared/protocol';
 	import { boardArt } from '$lib/maps';
 	import MapAtlas from '$lib/maps/MapAtlas.svelte';
 	import MapDetails from '$lib/maps/MapDetails.svelte';
 	import { onMount } from 'svelte';
 
-	type ConnectionStatus = 'connecting' | 'live' | 'retrying' | 'offline' | 'closed';
 	type PendingCommand = 'ready' | 'settings' | 'start' | 'leave' | 'remove' | 'abandon' | 'action' | null;
-	type ClientIdentity = { clientId: string };
-	const reconnectingNotice = 'Reconnecting to the room…';
+	// A move's own response waits this long for the stream to bring the same revision with its animation cues.
+	const STREAM_GRACE_MS = 1500;
 
-	const roomCode = normalizeRoomCode(page.params.code);
+	const roomCode = normalizeRoomCode(page.params.code ?? '');
+	// Custom seeds are a debugging aid: the form offers one only on ?debug=1 or a ?DEBUG_ID= tab.
+	const debugTools = page.url.searchParams.get('debug') === '1' || debugId() !== null;
 
-	let identity = $state<ClientIdentity | null>(null);
 	let lobbyHref = $state('/lobby');
-	let room = $state<RoomState | null>(null);
-	let connection = $state<ConnectionStatus>('connecting');
+	let room = $state.raw<RoomSnapshot | null>(null);
+	let cues = $state.raw<readonly AnimationCue[]>([]);
+	let cueVersion = $state(0);
+	let connection = $state<RoomStreamStatus>('connecting');
 	let pending = $state<PendingCommand>(null);
 	let error = $state('');
 	let notice = $state('');
 	let settingsMaxPlayers = $state<number>(5);
 	let settingsMapId = $state(DEFAULT_MAP_ID);
+	let settingsSeed = $state('');
 	let mapDialog = $state<HTMLDialogElement>();
 	const settingsMap = $derived(getGameMap(settingsMapId));
 	const roomMap = $derived(getGameMap(room?.settings.mapId ?? DEFAULT_MAP_ID));
-	let settingsSeed = $state('');
 	let copied = $state(false);
 	let slowAction = $state(false);
-	let eventSource: EventSource | null = null;
-	let disposed = false;
+	let stream: RoomStream | undefined;
 	let outbox: RoomActionOutbox | undefined;
 	let unconfirmedMove = $state(false);
-	let retryTimer: ReturnType<typeof setTimeout> | undefined;
-	let retryAttempt = 0;
+	let retriedOnLoad = false;
+	let waiters: { revision: number; resolve: () => void }[] = [];
 
-	const viewer = $derived(identity && room ? room.players.find(player => player.id === identity?.clientId) : undefined);
+	const viewer = $derived(room?.players.find(player => player.id === room?.viewerId));
 	const activePlayers = $derived(room?.players.filter(player => player.status === 'active') ?? []);
-	const isHost = $derived(Boolean(identity && room?.hostId === identity.clientId));
+	const isHost = $derived(Boolean(room && room.hostId === room.viewerId));
 	const allReady = $derived(activePlayers.length >= 2 && activePlayers.every(player => player.ready));
 	const canStart = $derived(Boolean(room?.phase === 'lobby' && isHost && allReady && !pending));
 	const game = $derived(room?.game ?? null);
 
 	onMount(() => {
-		disposed = false;
 		lobbyHref = preserveDebugId('/lobby');
-		identity = { clientId: getClientId() };
+		if (!hasSessionCredentials()) {
+			connection = 'closed';
+			error = 'Join this room from the lobby first.';
+			return;
+		}
 		outbox = new RoomActionOutbox(
 			request => submitRoomAction(roomCode, request),
-			sessionStorage,
-			`ticket-to-ride:pending-action:${identity.clientId}:${roomCode}`,
+			keyValueStore('session'),
+			`ticket-to-ride:pending-action:${getStoredPlayerId()}:${roomCode}`,
 		);
 		unconfirmedMove = outbox.pending;
-
-		const handleOnline = () => {
-			if (connection === 'offline' || connection === 'retrying') reconnect();
-		};
-		const handleOffline = () => (connection = 'offline');
-		window.addEventListener('online', handleOnline);
-		window.addEventListener('offline', handleOffline);
-		void initializeRoom();
-
+		connect();
+		const online = () => stream?.reconnect();
+		const offline = () => (connection = 'offline');
+		window.addEventListener('online', online);
+		window.addEventListener('offline', offline);
 		return () => {
-			disposed = true;
-			clearTimeout(retryTimer);
-			eventSource?.close();
-			window.removeEventListener('online', handleOnline);
-			window.removeEventListener('offline', handleOffline);
+			stream?.close();
+			for (const waiter of waiters) waiter.resolve();
+			window.removeEventListener('online', online);
+			window.removeEventListener('offline', offline);
 		};
 	});
 
-	async function initializeRoom() {
-		connection = navigator.onLine ? 'connecting' : 'offline';
-		try {
-			applySnapshot(await getRoom(roomCode));
-			retryAttempt = 0;
-			connectEvents();
-			if (outbox?.pending) void retryMove();
-		} catch (cause) {
-			error = messageFrom(cause);
-			if (cause instanceof RoomApiError && [403, 404, 409].includes(cause.status)) {
-				connection = 'closed';
-				return;
-			}
-			connection = navigator.onLine ? 'retrying' : 'offline';
-			scheduleReconnect();
-		}
-	}
-
-	function scheduleReconnect() {
-		clearTimeout(retryTimer);
-		if (disposed) return;
-		const delay = Math.min(30_000, 1_000 * 2 ** retryAttempt);
-		retryAttempt += 1;
-		retryTimer = setTimeout(() => void initializeRoom(), delay);
-	}
-
-	function connectEvents() {
-		if (!identity || disposed) return;
-		eventSource?.close();
-		connection = navigator.onLine ? 'connecting' : 'offline';
-		const source = new EventSource(roomEventsUrl(roomCode));
-		eventSource = source;
-
-		source.onopen = () => {
-			if (eventSource !== source) return;
-			connection = 'live';
-			if (!outbox?.pending) error = '';
-			if (notice === reconnectingNotice) notice = '';
-		};
-		source.onerror = () => {
-			if (eventSource !== source || connection === 'closed') return;
-			connection = navigator.onLine ? 'retrying' : 'offline';
-			// EventSource gives up for good after an HTTP error response, so refetch and reconnect ourselves.
-			if (source.readyState === EventSource.CLOSED) scheduleReconnect();
-		};
-		source.addEventListener('snapshot', rawEvent => {
-			const event = parseRoomEvent(rawEvent);
-			if (event?.type !== 'snapshot') return;
-			applySnapshot(event.room);
-			connection = 'live';
-			if (!outbox?.pending) error = '';
-			if (notice === reconnectingNotice) notice = '';
-		});
-		source.addEventListener('closed', rawEvent => {
-			const event = parseRoomEvent(rawEvent);
-			if (event?.type !== 'closed') return;
-			connection = 'closed';
-			notice = 'This room has closed.';
-			source.close();
+	function connect() {
+		stream?.close();
+		error = '';
+		stream = openRoomStream(roomCode, {
+			onupdate(next, nextCues) {
+				applyRoom(next, nextCues);
+				if (!outbox?.pending) error = '';
+				if (outbox?.pending && !retriedOnLoad) {
+					retriedOnLoad = true;
+					void retryMove();
+				}
+			},
+			onstatus(status) {
+				connection = status;
+				if (status === 'closed' && !error) notice = 'This room has closed.';
+			},
+			onrefused(cause) {
+				error =
+					cause.status === 401
+						? 'Your session has ended. Join the room again from the lobby.'
+						: cause.message || 'This room is not available to you.';
+			},
+			onresync() {
+				void getRoom(roomCode)
+					.then(next => applyRoom(next))
+					.catch(() => {});
+			},
 		});
 	}
 
-	function parseRoomEvent(event: Event): RoomEvent | null {
-		if (!(event instanceof MessageEvent) || typeof event.data !== 'string') return null;
-		try {
-			return JSON.parse(event.data) as RoomEvent;
-		} catch {
-			return null;
-		}
-	}
-
-	function applySnapshot(nextRoom: RoomState) {
-		if (room && nextRoom.revision <= room.revision) return;
+	/** Shows a newer room. Only stream updates carry cues; a response is a fallback when the stream is late. */
+	function applyRoom(next: RoomSnapshot, nextCues?: readonly AnimationCue[]) {
+		if (room && next.revision < room.revision) return;
+		const fresh = !room || next.revision > room.revision;
 		const wasReady = viewer?.ready;
-		room = nextRoom;
-		if (
-			wasReady &&
-			nextRoom.phase === 'lobby' &&
-			!nextRoom.players.find(player => player.id === identity?.clientId)?.ready
-		)
-			notice = 'The table changed. Please ready up again.';
-		const roomProfile = identity ? nextRoom.players.find(player => player.id === identity?.clientId) : undefined;
+		room = next;
+		if (fresh) {
+			cues = nextCues ?? [];
+			cueVersion += 1;
+		}
+		waiters = waiters.filter(waiter => {
+			if (waiter.revision > next.revision) return true;
+			waiter.resolve();
+			return false;
+		});
+		const mine = next.players.find(player => player.id === next.viewerId);
+		if (wasReady && next.phase === 'lobby' && !mine?.ready) notice = 'The table changed. Please ready up again.';
 		const savedProfile = loadPlayerProfile();
-		if (roomProfile && (savedProfile?.name !== roomProfile.name || savedProfile.color !== roomProfile.color)) {
-			savePlayerProfile({ name: roomProfile.name, color: roomProfile.color });
+		if (mine && (savedProfile?.name !== mine.name || savedProfile.color !== mine.color)) {
+			savePlayerProfile({ name: mine.name, color: mine.color });
 		}
 		if (pending !== 'settings') {
-			settingsMaxPlayers = nextRoom.settings.maxPlayers;
-			settingsMapId = nextRoom.settings.mapId;
-			settingsSeed = nextRoom.settings.seed;
+			settingsMaxPlayers = next.settings.maxPlayers;
+			settingsMapId = next.settings.mapId;
 		}
+	}
+
+	// Resolves once the room shows `next`'s revision: from the stream, with its cues, or from `next` after a grace period.
+	function settle(next: RoomSnapshot): Promise<void> {
+		if (room && room.revision >= next.revision) return Promise.resolve();
+		if (connection !== 'live') {
+			applyRoom(next);
+			return Promise.resolve();
+		}
+		return new Promise(resolve => {
+			const timer = setTimeout(() => applyRoom(next), STREAM_GRACE_MS);
+			waiters.push({
+				revision: next.revision,
+				resolve: () => {
+					clearTimeout(timer);
+					resolve();
+				},
+			});
+		});
 	}
 
 	$effect(() => {
@@ -210,27 +188,22 @@
 		}
 	}
 	function reconnect() {
-		if (!identity) return;
-		error = '';
-		notice = reconnectingNotice;
-		eventSource?.close();
-		clearTimeout(retryTimer);
-		retryAttempt = 0;
-		void initializeRoom();
+		notice = 'Reconnecting to the room…';
+		connect();
 	}
 
 	async function runCommand(
 		command: Exclude<PendingCommand, 'action' | null>,
-		operation: () => Promise<RoomState | null>,
-	): Promise<RoomState | null | undefined> {
-		if (!identity || pending) return undefined;
+		operation: () => Promise<RoomSnapshot | null>,
+	): Promise<RoomSnapshot | null | undefined> {
+		if (pending) return undefined;
 		pending = command;
 		error = '';
 		notice = '';
 		try {
-			const nextRoom = await operation();
-			if (nextRoom) applySnapshot(nextRoom);
-			return nextRoom;
+			const next = await operation();
+			if (next) applyRoom(next);
+			return next;
 		} catch (cause) {
 			error = messageFrom(cause);
 			return undefined;
@@ -248,14 +221,17 @@
 
 	async function saveSettings(event: SubmitEvent) {
 		event.preventDefault();
-		const maxPlayers = settingsMaxPlayers as RoomSettings['maxPlayers'];
+		const seed = settingsSeed.trim();
 		const next = await runCommand('settings', () =>
-			updateRoomSettings(roomCode, { mapId: settingsMapId, maxPlayers, seed: settingsSeed }),
+			updateRoomSettings(roomCode, {
+				mapId: settingsMapId,
+				maxPlayers: settingsMaxPlayers as MaxPlayers,
+				...(debugTools && seed ? { debugSeed: seed } : {}),
+			}),
 		);
 		if (next) {
 			settingsMaxPlayers = next.settings.maxPlayers;
 			settingsMapId = next.settings.mapId;
-			settingsSeed = next.settings.seed;
 			notice = 'Room settings saved. Everyone must ready up again.';
 		}
 	}
@@ -281,13 +257,10 @@
 		if (next) notice = 'The game was abandoned.';
 	}
 
-	function send(action: GameAction) {
-		return submitAction(action);
-	}
-
-	async function submitAction(action: GameAction) {
+	function send(cmd: ClientCommand) {
 		if (!outbox || !room) return false;
-		return runMove(() => outbox!.submit(action, room!.revision));
+		const revision = room.revision;
+		return runMove(() => outbox!.submit(cmd, revision));
 	}
 
 	async function retryMove() {
@@ -295,34 +268,34 @@
 		return runMove(() => outbox!.retry());
 	}
 
-	async function runMove(operation: () => Promise<{ room: RoomState }>) {
-		if (!identity || pending) return false;
+	async function runMove(operation: () => Promise<{ room: RoomSnapshot }>) {
+		if (pending) return false;
 		pending = 'action';
 		error = '';
-		notice = 'Submitting move…';
 		try {
 			const response = await operation();
-			applySnapshot(response.room);
+			await settle(response.room);
 			return true;
 		} catch (cause) {
 			error = messageFrom(cause);
 			try {
-				applySnapshot(await getRoom(roomCode));
+				applyRoom(await getRoom(roomCode));
 			} catch {}
 			return false;
 		} finally {
 			unconfirmedMove = outbox?.pending ?? false;
 			pending = null;
-			notice = '';
 		}
 	}
 
 	function messageFrom(cause: unknown): string {
+		if (cause instanceof RoomApiError && cause.status === 401)
+			return 'Your session has ended. Join again from the lobby.';
 		return cause instanceof Error ? cause.message : 'The room request failed.';
 	}
 
 	function playerColor(player: RoomPlayer): string {
-		return `var(--room-player-${player.color})`;
+		return railwayColor(player.color, 'ink');
 	}
 
 	function connectionLabel(): string {
@@ -338,7 +311,7 @@
 	<title>Room {roomCode} — Ticket to Travel</title>
 </svelte:head>
 
-{#if (room?.phase === 'playing' || room?.finishedReason === 'game-over') && game && identity}
+{#if (room?.phase === 'playing' || room?.finishedReason === 'game-over') && game}
 	<div class="live-room">
 		<details class="game-room-menu">
 			<summary aria-label={`Room ${room.code} controls — ${connectionLabel()}`}>
@@ -398,7 +371,7 @@
 					>{/if}
 			</div>
 		{/if}
-		<GameScreen state={game} viewerId={identity.clientId} {send} />
+		<GameScreen view={game} {cues} {cueVersion} {send} />
 	</div>
 {:else}
 	<main class="room-page">
@@ -424,7 +397,7 @@
 				<h1>{roomCode}</h1>
 				<span>{error || 'Preparing your table…'}</span>
 				<div class="loading-actions">
-					<button type="button" onclick={reconnect} disabled={!identity}>Try again</button>
+					<button type="button" onclick={reconnect} disabled={!hasSessionCredentials()}>Try again</button>
 					<a href={lobbyHref}>Return to lobby</a>
 				</div>
 			</section>
@@ -467,8 +440,8 @@
 								<div>
 									<strong>{player.name}</strong>
 									<span
-										>{player.id === identity?.clientId ? 'You' : ''}{player.id === room.hostId
-											? player.id === identity?.clientId
+										>{player.id === room.viewerId ? 'You' : ''}{player.id === room.hostId
+											? player.id === room.viewerId
 												? ' · Host'
 												: 'Host'
 											: ''}</span
@@ -477,7 +450,7 @@
 								<span class:ready={player.ready} class:inactive-badge={player.status !== 'active'} class="ready-badge">
 									{player.status !== 'active' ? player.status : player.ready ? 'Ready' : 'Waiting'}
 								</span>
-								{#if isHost && player.id !== identity?.clientId}
+								{#if isHost && player.id !== room.viewerId}
 									<button
 										type="button"
 										class="remove-player"
@@ -489,7 +462,7 @@
 								{/if}
 							</article>
 						{/each}
-						{#each Array(Math.max(0, room.settings.maxPlayers - activePlayers.length)) as _, index}
+						{#each Array(Math.max(0, room.settings.maxPlayers - activePlayers.length)) as _, index (index)}
 							<div class="empty-seat"><span>{activePlayers.length + index + 1}</span> An open seat</div>
 						{/each}
 					</div>
@@ -522,6 +495,7 @@
 							<img src={boardArt(roomMap.id).flag} alt="" />
 							<h2>{roomMap.name}</h2>
 						</div>
+						{#if room.settings.customSeed}<span class="seed-badge">Custom seed</span>{/if}
 					</div>
 
 					{#if isHost}
@@ -539,22 +513,25 @@
 							<label>
 								<span>Seats at the table</span>
 								<select bind:value={settingsMaxPlayers} disabled={Boolean(pending)}>
-									{#each settingsMap.players as seats}
+									{#each settingsMap.players as seats (seats)}
 										<option value={seats}>{seats} players</option>
 									{/each}
 								</select>
 							</label>
-							<details class="advanced-settings">
-								<summary>Advanced</summary><label>
-									<span>Game seed</span><input
-										bind:value={settingsSeed}
-										maxlength="80"
-										required
-										disabled={Boolean(pending)}
-									/>
-								</label>
-							</details>
-							<button type="submit" disabled={Boolean(pending) || settingsSeed.trim().length === 0}>
+							{#if debugTools}
+								<details class="advanced-settings">
+									<summary>Debug</summary><label>
+										<span>Debug seed</span><input
+											bind:value={settingsSeed}
+											maxlength="80"
+											placeholder="Random"
+											autocomplete="off"
+											disabled={Boolean(pending)}
+										/>
+									</label>
+								</details>
+							{/if}
+							<button type="submit" disabled={Boolean(pending)}>
 								{pending === 'settings' ? 'Saving…' : 'Save settings'}
 							</button>
 						</form>
@@ -615,12 +592,16 @@
 {/if}
 
 <style>
-	:global(html) {
-		--room-player-red: #c74c43;
-		--room-player-blue: #4388c6;
-		--room-player-green: #4c9a65;
-		--room-player-yellow: #e4b934;
-		--room-player-black: #484b50;
+	.seed-badge {
+		padding: 0.2rem 0.5rem;
+		border: 1px solid var(--border-ticket);
+		border-radius: 999px;
+		background: var(--surface-ticket);
+		color: var(--ink-paper-muted);
+		font-size: 0.6rem;
+		font-weight: 800;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
 	}
 	.room-map {
 		display: flex;

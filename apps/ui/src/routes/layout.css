@@ -10,7 +10,6 @@ body {
 	margin: 0;
 	padding: 0;
 	min-height: 100%;
-	min-width: 768px;
 	background: var(--app-bg);
 	color: var(--app-text);
 }
@@ -20,8 +19,8 @@ button {
 }
 
 @theme inline {
-	--font-sans: Barlow, ui-sans-serif, system-ui, sans-serif;
-	--font-mono: 'SFMono-Regular', ui-monospace, monospace;
+	--font-sans: var(--font-ui);
+	--font-mono: var(--font-mono);
 
 	--color-app: var(--app-bg);
 	--color-app-ink: var(--app-text);

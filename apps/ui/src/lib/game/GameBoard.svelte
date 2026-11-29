@@ -1,7 +1,15 @@
 <script lang="ts">
-	import { hasParallelConflict } from '@repo/shared';
-	import type { DestinationTicket, GameState, Player, Route, RouteId } from '@repo/shared';
-	import { onMount, tick, untrack } from 'svelte';
+	import {
+		viewHasParallelConflict,
+		type City,
+		type DestinationTicket,
+		type PlayerColor,
+		type PlayerView,
+		type PublicPlayerView,
+		type Route,
+		type RouteId,
+	} from '@repo/game';
+	import { onMount, tick } from 'svelte';
 	import { fade, fly } from 'svelte/transition';
 	import { routeHintWidth, type RouteHint } from './RouteHintToken.svelte';
 	import RouteHintLayer from './RouteHintLayer.svelte';
@@ -13,12 +21,10 @@
 		type CarriageSprite,
 	} from './board/carriage-sprites';
 	import CarriageImage from './CarriageImage.svelte';
-	import type { City, DestinationTicket as Ticket } from '@repo/shared';
 	import { boardLayout, routeColors, ROUTE_MARKER_WIDTH } from './board/layout';
 	import { mechanicUis } from '$lib/mechanics';
 	type Props = {
-		state: GameState;
-		viewerId: string;
+		view: PlayerView;
 		selectedRouteId?: RouteId;
 		highlightedTickets?: DestinationTicket[];
 		ticketCityCounts?: Record<string, number>;
@@ -33,14 +39,16 @@
 		routeHover?: { routeId: string; hints: RouteHint[] };
 		highlightedRouteId?: string;
 		eligibleRouteIds?: string[];
-		landingRouteId?: RouteId;
+		// Claimed routes whose carriages are still flying in from the viewer's hand, so the board leaves them empty.
+		landingRouteIds?: readonly RouteId[];
+		// Routes another player just claimed, whose carriages arrive one by one.
+		arrivingRouteIds?: readonly RouteId[];
 		// Pick mode: only these cities can be clicked, and the click reports the city.
 		pickableCityIds?: readonly string[];
 		oncitypick?: (cityId: string) => void;
 	};
 	let {
-		state: gameState,
-		viewerId,
+		view,
 		selectedRouteId,
 		highlightedTickets = [],
 		ticketCityCounts = {},
@@ -55,12 +63,13 @@
 		routeHover,
 		highlightedRouteId,
 		eligibleRouteIds,
-		landingRouteId,
+		landingRouteIds = [],
+		arrivingRouteIds = [],
 		pickableCityIds,
 		oncitypick,
 	}: Props = $props();
 	const picking = $derived(pickableCityIds !== undefined);
-	const layout = $derived(boardLayout(gameState.mapId));
+	const layout = $derived(boardLayout(view.mapId));
 	const W = $derived(layout.width);
 	const H = $derived(layout.height);
 	const cities = $derived(layout.map.cities);
@@ -69,7 +78,7 @@
 	const mechanicLayers = $derived(mechanicUis(layout.map).flatMap(ui => ui.BoardLayer ?? []));
 	const routeLayers = $derived(mechanicUis(layout.map).flatMap(ui => ui.RouteLayer ?? []));
 	const claimDrawers = $derived(mechanicUis(layout.map).flatMap(ui => ui.drawsClaim ?? []));
-	const drawnByMechanic = (route: Route) => claimDrawers.some(draws => draws(gameState, route));
+	const drawnByMechanic = (route: Route) => claimDrawers.some(draws => draws(view, route));
 	const cityPoint = (city: City, position = 0) => layout.cityPoint(city, position);
 	const routePoint = (route: Route, t: number) => layout.routePoint(route, t);
 	const routeMarkerT = (route: Route, index: number) => layout.routeMarkerT(route, index);
@@ -106,7 +115,7 @@
 		return Number.POSITIVE_INFINITY;
 	}
 	// A ticket to a city with several printed positions is drawn between the two joined by the fewest routes, then the closest.
-	function ticketEnds(ticket: Ticket) {
+	function ticketEnds(ticket: DestinationTicket) {
 		const a = cityById.get(ticket.cityA)!,
 			b = cityById.get(ticket.cityB)!;
 		const pairs = a.positions.flatMap((_, i) =>
@@ -135,18 +144,17 @@
 	let viewportHeight = $state(620);
 	let manifest = $state<CarriageManifest>();
 	let artworkError = $state(false);
-	const initialClaims = untrack(() => new Set(Object.keys(gameState.claimedRoutes)));
 	const carriages = $derived(
 		manifest
 			? routes
 					.flatMap(route => {
 						const player = owner(route);
-						return player && route.id !== landingRouteId && !drawnByMechanic(route)
+						return player && !landingRouteIds.includes(route.id) && !drawnByMechanic(route)
 							? Array.from({ length: route.length }, (_, index) => ({
 									id: `${route.id}-${index}`,
 									routeId: route.id,
 									index,
-									arrive: player.id !== viewerId && !initialClaims.has(route.id),
+									arrive: arrivingRouteIds.includes(route.id),
 									frame: carriageFrame(manifest!, layout, route, index, player.color),
 								}))
 							: [];
@@ -215,7 +223,7 @@
 		if (!owner(route) && !blocked(route) && !disabled) onselect(route, lastPointerType);
 	}
 
-	export async function claimSprites(route: Route, color: Player['color']): Promise<CarriageSprite[]> {
+	export async function claimSprites(route: Route, color: PlayerColor): Promise<CarriageSprite[]> {
 		if (drawnByMechanic(route)) return [];
 		const artwork = manifest ?? (await loadCarriageSprites());
 		const screen = viewport?.querySelector<SVGSVGElement>('svg.board')?.getScreenCTM();
@@ -281,7 +289,7 @@
 
 	let hoveredRouteId = $state<RouteId | undefined>();
 	let focusedRouteId = $state<RouteId | undefined>();
-	const playerById = $derived(new Map(gameState.players.map(player => [player.id, player])));
+	const playerById = $derived(new Map(view.players.map(player => [player.id, player])));
 	const hintRoutes = $derived.by(() => {
 		if (routeHover) return [];
 		const sx = (W * labelFactor) / mapWidth;
@@ -341,12 +349,12 @@
 	});
 
 	const selectableRoutes = $derived(routes.filter(route => !owner(route) && !blocked(route) && !disabled));
-	function owner(route: Route): Player | undefined {
-		const playerId = gameState.claimedRoutes[route.id];
+	function owner(route: Route): PublicPlayerView | undefined {
+		const playerId = view.claimedRoutes[route.id];
 		return playerId ? playerById.get(playerId) : undefined;
 	}
 	function blocked(route: Route) {
-		return hasParallelConflict(gameState, route, viewerId);
+		return viewHasParallelConflict(view, route);
 	}
 
 	function point(route: Route, t: number) {
@@ -588,7 +596,7 @@
 						{/each}
 					</g>
 
-					{#each routeLayers as Layer}<Layer state={gameState} {layout} {viewerId} />{/each}
+					{#each routeLayers as Layer}<Layer {view} {layout} />{/each}
 					{#each cityStops as stop (stop.key)}
 						{@const city = stop.city}{@const p = stop.p}{@const labelLines = stop.labelLines}{@const labelBelow =
 							stop.labelBelow}{@const endpoint = highlightedTickets.some(
@@ -604,8 +612,7 @@
 							class:unpickable={picking && !pickable}
 							data-city={city.id}
 							transform={`translate(${p.x} ${p.y}) ${labelScale}`}
-							role={pickable || previewable ? 'button' : undefined}
-							tabindex={pickable || previewable ? 0 : undefined}
+							{...pickable || previewable ? { role: 'button', tabindex: 0 } : {}}
 							aria-label={pickable
 								? `Choose ${city.name}`
 								: previewable
@@ -661,7 +668,7 @@
 							{/if}
 						</g>
 					{/each}
-					{#each mechanicLayers as Layer}<Layer state={gameState} {layout} {viewerId} />{/each}
+					{#each mechanicLayers as Layer}<Layer {view} {layout} />{/each}
 					<g class="compass" transform={`translate(${W - 50} ${H - 72})`} aria-hidden="true"
 						><circle r="22" /><path d="M0-18 4-4 18 0 4 4 0 18 -4 4 -18 0 -4-4Z" /><text y="-28">N</text></g
 					>

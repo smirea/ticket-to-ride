@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { MapSchema, type MapDefinition } from '../packages/shared/src/map-schema';
+import { parseMapDefinition, type MapDefinition } from '@repo/game';
 
 const rules = resolve(import.meta.dir, '../rules');
 const folders = (await readdir(rules, { withFileTypes: true }))
@@ -14,7 +14,7 @@ let missingImages = 0;
 for (const folder of folders) {
 	try {
 		const data: unknown = JSON.parse(await readFile(resolve(rules, folder, 'map.json'), 'utf8'));
-		const map = MapSchema.parse(data);
+		const map = parseMapDefinition(data);
 		if (folder !== `map-${map.id}`) throw new Error('Map ID does not match its folder');
 		// Reference images and PDFs are kept out of git, so a fresh clone checks only the JSON and Markdown.
 		const imagePath = resolve(rules, folder, map.image.file);

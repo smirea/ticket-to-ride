@@ -1,9 +1,12 @@
-import type { RoomEvent, RoomState } from '@repo/shared';
+import { projectCuesForViewer, type AnimationCue, type PlayerId } from '@repo/game';
+import { roomStreamEvent, type RoomCode, type RoomSnapshot, type RoomStreamEvent } from '@repo/shared/protocol';
+import { StateFeed } from '@repo/shared/sync';
 import { constants, createGzip } from 'node:zlib';
-import { projectRoomForViewer } from './room-projection';
+import { projectRoomSnapshot, type InternalRoomState } from './projection';
 
 interface Subscriber {
-	viewerId: string;
+	viewerId: PlayerId;
+	feed: StateFeed<RoomSnapshot>;
 	backlog: () => number;
 	write: (bytes: Uint8Array) => void;
 	end: () => void;
@@ -12,11 +15,11 @@ interface Subscriber {
 
 const encoder = new TextEncoder();
 const HEARTBEAT = encoder.encode(': ping\n\n');
-// A subscriber this many events behind has stopped reading; it reconnects and gets a fresh snapshot.
+// A subscriber this many events behind has stopped reading; it reconnects and starts over from a snapshot.
 const MAX_QUEUED_EVENTS = 8;
 
 export class RoomStreams {
-	private readonly subscribers = new Map<string, Set<Subscriber>>();
+	private readonly subscribers = new Map<RoomCode, Set<Subscriber>>();
 	private readonly heartbeat: ReturnType<typeof setInterval>;
 
 	// Keeps quiet streams under the server idle timeout.
@@ -29,7 +32,8 @@ export class RoomStreams {
 		clearInterval(this.heartbeat);
 	}
 
-	create(room: RoomState, viewerId: string, signal: AbortSignal, gzip = false): ReadableStream<Uint8Array> {
+	/** A viewer's stream: its snapshot now, then a patch for every change published after. */
+	create(room: InternalRoomState, viewerId: PlayerId, signal: AbortSignal, gzip = false): ReadableStream<Uint8Array> {
 		let subscriber: Subscriber | undefined;
 		const detach = () => {
 			if (!subscriber) return;
@@ -40,34 +44,40 @@ export class RoomStreams {
 		};
 		return new ReadableStream({
 			start: controller => {
-				subscriber = gzip ? gzipSubscriber(controller, viewerId, detach) : plainSubscriber(controller, viewerId);
+				const feed = new StateFeed<RoomSnapshot>();
+				subscriber = gzip
+					? gzipSubscriber(controller, viewerId, feed, detach)
+					: plainSubscriber(controller, viewerId, feed);
 				let roomSubscribers = this.subscribers.get(room.code);
 				if (!roomSubscribers) {
 					roomSubscribers = new Set();
 					this.subscribers.set(room.code, roomSubscribers);
 				}
 				roomSubscribers.add(subscriber);
-				subscriber.write(encodeEvent({ type: 'snapshot', room: projectRoomForViewer(room, viewerId) }));
+				subscriber.write(encodeEvent(roomStreamEvent(feed.next(projectRoomSnapshot(room, viewerId))!)));
 				signal.addEventListener('abort', detach, { once: true });
 			},
 			cancel: detach,
 		});
 	}
 
-	publish(room: RoomState): void {
+	/** Sends every viewer of the room what changed for them, with the cues of the change they may see. */
+	publish(room: InternalRoomState, cues: readonly AnimationCue[] = []): void {
 		const subscribers = this.subscribers.get(room.code);
 		if (!subscribers) return;
 		for (const subscriber of subscribers) {
-			this.send(room.code, subscriber, () =>
-				encodeEvent({ type: 'snapshot', room: projectRoomForViewer(room, subscriber.viewerId) }),
-			);
+			this.send(room.code, subscriber, () => {
+				// Cues only ride on a change, and every published change moves the revision.
+				const msg = subscriber.feed.next(projectRoomSnapshot(room, subscriber.viewerId));
+				return msg && encodeEvent(roomStreamEvent(msg, projectCuesForViewer(cues, subscriber.viewerId)));
+			});
 		}
 	}
 
-	close(code: string, revision: number): void {
+	close(code: RoomCode, revision: number): void {
 		const subscribers = this.subscribers.get(code);
 		if (!subscribers) return;
-		const payload = encodeEvent({ type: 'closed', code, revision });
+		const payload = encodeEvent({ t: 'closed', code, revision });
 		for (const subscriber of subscribers) {
 			try {
 				subscriber.write(payload);
@@ -78,7 +88,7 @@ export class RoomStreams {
 	}
 
 	// Ends a former member's stream; its reconnect is then refused, which tells that client it is out.
-	disconnect(code: string, viewerId: string): void {
+	disconnect(code: RoomCode, viewerId: PlayerId): void {
 		for (const subscriber of this.subscribers.get(code) ?? []) {
 			if (subscriber.viewerId !== viewerId) continue;
 			this.remove(code, subscriber);
@@ -94,20 +104,21 @@ export class RoomStreams {
 		}
 	}
 
-	private send(code: string, subscriber: Subscriber, payload: () => Uint8Array): void {
+	private send(code: RoomCode, subscriber: Subscriber, payload: () => Uint8Array | null): void {
 		try {
 			if (subscriber.backlog() > MAX_QUEUED_EVENTS) {
 				this.remove(code, subscriber);
 				subscriber.end();
 				return;
 			}
-			subscriber.write(payload());
+			const bytes = payload();
+			if (bytes) subscriber.write(bytes);
 		} catch {
 			this.remove(code, subscriber);
 		}
 	}
 
-	private remove(code: string, subscriber: Subscriber): void {
+	private remove(code: RoomCode, subscriber: Subscriber): void {
 		const subscribers = this.subscribers.get(code);
 		if (!subscribers) return;
 		subscribers.delete(subscriber);
@@ -115,9 +126,14 @@ export class RoomStreams {
 	}
 }
 
-function plainSubscriber(controller: ReadableStreamDefaultController<Uint8Array>, viewerId: string): Subscriber {
+function plainSubscriber(
+	controller: ReadableStreamDefaultController<Uint8Array>,
+	viewerId: PlayerId,
+	feed: StateFeed<RoomSnapshot>,
+): Subscriber {
 	return {
 		viewerId,
+		feed,
 		backlog: () => -(controller.desiredSize ?? 0),
 		write: bytes => controller.enqueue(bytes),
 		end: () => controller.close(),
@@ -125,12 +141,12 @@ function plainSubscriber(controller: ReadableStreamDefaultController<Uint8Array>
 	};
 }
 
-// One gzip stream per connection, sync-flushed after every event: each event arrives immediately, and later
-// snapshots compress against the earlier ones, so a repeated table costs a few dozen bytes.
-// CompressionStream cannot flush mid-stream, which is why this uses node:zlib.
+// One gzip stream per connection, sync-flushed after every event: each event arrives immediately, and later events
+// compress against the earlier ones. CompressionStream cannot flush mid-stream, which is why this uses node:zlib.
 function gzipSubscriber(
 	controller: ReadableStreamDefaultController<Uint8Array>,
-	viewerId: string,
+	viewerId: PlayerId,
+	feed: StateFeed<RoomSnapshot>,
 	detach: () => void,
 ): Subscriber {
 	const gzip = createGzip();
@@ -150,6 +166,7 @@ function gzipSubscriber(
 	});
 	return {
 		viewerId,
+		feed,
 		backlog: () => pending - (controller.desiredSize ?? 0),
 		write: bytes => {
 			pending += 1;
@@ -161,7 +178,7 @@ function gzipSubscriber(
 	};
 }
 
-function encodeEvent(event: RoomEvent): Uint8Array {
-	const revision = event.type === 'snapshot' ? event.room.revision : event.revision;
-	return encoder.encode(`id: ${revision}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+function encodeEvent(event: RoomStreamEvent): Uint8Array {
+	const id = event.t === 'closed' ? '' : `id: ${event.seq}\n`;
+	return encoder.encode(`${id}event: ${event.t}\ndata: ${JSON.stringify(event)}\n\n`);
 }

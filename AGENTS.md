@@ -10,16 +10,19 @@
 
 # Architecture
 
-- Vite serves the UI in dev and proxies same-origin `/api/*` requests to Bun.
-- The Bun server owns API routes and serves the built UI for `bun run start`.
-- Shared environment parsing lives in `packages/shared/src/env.ts`.
-- Maps are registered in `packages/shared/src/maps` (engine) and `apps/ui/src/lib/maps` (board art); mechanics in `packages/shared/src/mechanics` and `apps/ui/src/lib/mechanics`. To add a map, follow `.claude/skills/add-map/SKILL.md`.
+- `packages/game` (`@repo/game`): the deterministic Effect Stack rules engine, maps, mechanics, bots, `PlayerView` projection, `AnimationCue` timeline, saves and recordings. `reject()` is the single legality oracle; the UI asks it through the `view*` helpers. See `packages/game/AGENTS.md`.
+- `packages/shared` (`@repo/shared`): wire contracts (`protocol.ts`), `StateFeed`/`StateMirror` patch sync (`sync.ts`), request schemas (`schemas.ts`) and the generated env reader (`env.ts`). See `packages/shared/AGENTS.md`.
+- `apps/server` (`@repo/server`): the authoritative Bun server with SQLite rooms, bearer sessions and patch-synced Fetch-SSE streams; it serves the built UI for `bun run start`. See `apps/server/AGENTS.md`.
+- `apps/ui` (`@repo/ui`): the SvelteKit SPA; Vite serves it in dev and proxies same-origin `/api/*` to Bun. See `apps/ui/AGENTS.md` and `DESIGN.md`.
+- `apps/playtest` (`@repo/playtest`): the in-process playtest lab, CLI daemon and `./scripts/play-game.ts`. See `apps/playtest/README.md`.
+- Maps are registered in `packages/game/src/maps` (engine) and `apps/ui/src/lib/maps` (board art); mechanics in `packages/game/src/mechanics` and `apps/ui/src/lib/mechanics`. To add a map, follow `.claude/skills/add-map/SKILL.md`.
 
 # Checks
 
-- The pre-commit hook (`lefthook.yml`) runs in parallel: `oxlint --fix` and `oxfmt` on the staged files, `bun run typecheck` (UI, server, shared and `scripts/`), `bun run test`, and `bun run lint:tailwind` when a `.svelte` file is staged. It takes about a second; there is no pre-push hook and no CI.
+- The pre-commit hook (`lefthook.yml`) runs in parallel: `oxlint --fix` and `oxfmt` on the staged files, `bun run typecheck` (game, UI with accessibility warnings, server, playtest and `scripts/`), `bun run test`, and `bun run lint:tailwind` when a `.svelte` file is staged. There is no pre-push hook.
+- CI (`.github/workflows/ci.yml`) runs `lint:check`, `typecheck`, `test` and `build` as parallel jobs.
 - `bun run lint:check` lints and format-checks the whole repo.
-- `bun run maps:check [id]` plays seeded bot games on every map and checks layout. It takes about 15 seconds, so it is not in the hook: run it after changing a map, `rules/`, the engine, mechanics, bots or board layout.
+- `bun run maps:check [id] [--games=<n>]` plays seeded bot games on every map and player count, checking invariants on every step, recording replay, save parsing, command parsing, per-viewer projections and board layout. It takes a while, so it is not in the hook: run it after changing a map, `rules/`, the engine, mechanics, bots or board layout. `bun run rules:validate` checks every `rules/map-*/map.json`.
 
 # Environment
 
@@ -28,13 +31,14 @@
 
 # Frontend
 
-- Design exclusively for desktop and tablets (minimum layout width 768px), including portrait tablets. Preserve the physical tabletop: overlapping paper tickets and card fan, fitted market tray, one small action ticket and minimal prose. Do not add phone layouts, hidden city labels, phone-specific map modes or section labels for the ticket/hand/market areas.
+- `DESIGN.md` is the design language; follow it and keep it current. Colors, fonts, shadows, motion and z-index come from the tokens in `apps/ui/src/routes/theme.css` (typed in `apps/ui/src/lib/design/tokens.ts`).
+- Design the game table exclusively for desktop and tablets (minimum layout width 768px), including portrait tablets. The entry pages (home, setup, lobby, room) must also stay usable without horizontal scrolling at phone width. Preserve the physical tabletop: overlapping paper tickets and card fan, fitted market tray, one small action ticket and minimal prose. Do not add phone layouts, hidden city labels, phone-specific map modes or section labels for the ticket/hand/market areas.
 
 - Tailwind CSS v4 is wired through `@tailwindcss/vite`.
 - Global styles are imported from `apps/ui/src/routes/layout.css`.
-- Theme values live in `apps/ui/src/routes/theme.css` and are selected with `html[data-theme]`.
+- Theme tokens live in `apps/ui/src/routes/theme.css`.
 - Prefer Svelte component CSS for styling. Use Tailwind only for small inline layout utilities when that is simpler than adding a class.
-- Multiplayer uses typed Fetch API requests and server-sent events.
+- Multiplayer uses typed Fetch API requests with a bearer session token and a Fetch-SSE stream of `StateMirror` patches (`apps/ui/src/lib/session/`).
 
 # Local Dev Hosts
 

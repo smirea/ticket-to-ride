@@ -1,9 +1,8 @@
 <script lang="ts">
-	import type { DestinationTicket, GameState } from '@repo/shared';
-	import { mandalaTicketIds } from '@repo/shared/mechanics/mandalas';
+	import { viewMandalaTicketIds, type DestinationTicket, type PlayerView } from '@repo/game';
 
-	let { state, viewerId, ticket }: { state: GameState; viewerId: string; ticket: DestinationTicket } = $props();
-	const earned = $derived(mandalaTicketIds(state, viewerId).includes(ticket.id));
+	let { view, ticket }: { view: PlayerView; ticket: DestinationTicket } = $props();
+	const earned = $derived(view.viewerId !== null && viewMandalaTicketIds(view).includes(ticket.id));
 	const petals = Array.from({ length: 8 }, (_, index) => index * 45);
 </script>
 
