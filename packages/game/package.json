@@ -1,0 +1,16 @@
+{
+	"name": "@repo/game",
+	"private": true,
+	"type": "module",
+	"exports": {
+		".": "./src/index.ts",
+		"./mechanics/*": "./src/mechanics/*.ts",
+		"./package.json": "./package.json"
+	},
+	"scripts": {
+		"typecheck": "bun check"
+	},
+	"dependencies": {
+		"immer": "^11.2.10"
+	}
+}
