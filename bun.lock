@@ -14,6 +14,12 @@
         "playwright-core": "^1.65.0",
       },
     },
+    "apps/playtest": {
+      "name": "@repo/playtest",
+      "dependencies": {
+        "@repo/game": "workspace:*",
+      },
+    },
     "apps/server": {
       "name": "@repo/server",
       "dependencies": {
@@ -200,6 +206,8 @@
     "@polka/url": ["@polka/url@1.0.0-next.29", "", {}, "sha512-wwQAWhWSuHaag8c4q/KN/vCoeOJYshAIvMQwD4GpSb3OiZklFfvAgmj0VCBBImRpuF/aFgIRzllXlVX93Jevww=="],
 
     "@repo/game": ["@repo/game@workspace:packages/game"],
+
+    "@repo/playtest": ["@repo/playtest@workspace:apps/playtest"],
 
     "@repo/server": ["@repo/server@workspace:apps/server"],
 
