@@ -84,7 +84,11 @@ export class RoomConnection {
 
 		this.session.on('state', room => this.show(room, this.cues.get(room.revision) ?? []));
 		this.session.on('message', (msg, from) => this.receive(msg, from as string as PlayerId));
-		this.session.on('status', () => this.announce());
+		this.session.on('status', status => {
+			// A request that was on its way when the link went will not be answered over it.
+			if (status !== 'connected') this.failAnswers(new RoomApiError('Reconnecting to the table. Try again.', 0));
+			this.announce();
+		});
 		this.session.on('peers', () => this.pruneLobby());
 		this.absenceTimer = setInterval(() => this.pruneLobby(), 5_000);
 		this.session.on('role', () => {
