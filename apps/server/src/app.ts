@@ -1,17 +1,33 @@
+import { parseGameHistoryEntry } from '@repo/shared/room';
+import { handleGameReport } from '@stefan.inc/game-networking';
+import type { GamesStore } from './games-store';
+
 export interface AppOptions {
 	uiBuildPath?: URL;
+	games?: GamesStore;
 }
 
 /**
- * The server holds no game: a table lives in its players' browsers, which meet through the signaling Worker. This
- * answers the status check and serves the built UI for `bun run start`.
+ * The server holds no active games: a table lives in its players' browsers, which meet through the signaling Worker.
+ * This answers the status check, stores finished games reported idempotently under `/api/games`, and serves the built
+ * UI for `bun run start`.
  */
-export function createRequestHandler({ uiBuildPath }: AppOptions) {
+export function createRequestHandler({ uiBuildPath, games }: AppOptions) {
 	return async (request: Request): Promise<Response> => {
 		const url = new URL(request.url);
 		try {
 			if (request.method === 'GET' && url.pathname === '/api/status') {
 				return Response.json({ ok: true, now: new Date().toISOString() });
+			}
+			if (games) {
+				const reported = await handleGameReport(request, {
+					parse: parseGameHistoryEntry,
+					save: (id, entry) => games.save(id, entry),
+				});
+				if (reported) return reported;
+				if (request.method === 'GET' && url.pathname === '/api/games') {
+					return Response.json({ games: games.list() });
+				}
 			}
 			if (url.pathname.startsWith('/api/')) return Response.json({ ok: false, error: 'Not found' }, { status: 404 });
 			if (!uiBuildPath) return new Response('UI build not found.', { status: 404 });

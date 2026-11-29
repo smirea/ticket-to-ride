@@ -26,7 +26,7 @@
 	import { playerColor } from '$lib/design/tokens';
 	import { boardArt } from '$lib/maps';
 	import { mechanicUis, type PickCity } from '$lib/mechanics';
-	import { preserveDebugId, readJson, writeJson } from '$lib/session/storage';
+	import { LS, preserveDebugId } from '$lib/session/storage';
 	import { AnimationController } from './animation-controller.svelte';
 	import Brand from './Brand.svelte';
 	import CardFlight from './CardFlight.svelte';
@@ -69,7 +69,6 @@
 		debug = false,
 	}: Props = $props();
 
-	const PREFERENCES_KEY = 'ticket-to-travel:preferences:v1';
 	const map = $derived(getGameMap(view.mapId));
 	// Tall boards take the full table height; the hand and market stack beside or below them.
 	const portraitBoard = $derived(boardArt(map.id).aspect < 1);
@@ -117,7 +116,7 @@
 	let settingsOpen = $state(false);
 	let historyOpen = $state(false);
 	let journalPreview = $state<{ routeId?: string; ticket?: DestinationTicket }>();
-	let gameSpeed = $state(1);
+	let gameSpeed = $state<0 | 1 | 2>(1);
 	let preferencesLoaded = $state(false);
 	let dialog = $state<HTMLDialogElement>();
 	let dialogTrigger: HTMLElement | null = null;
@@ -228,8 +227,8 @@
 	}
 
 	onMount(() => {
-		const saved = readJson(PREFERENCES_KEY);
-		const speed = typeof saved === 'object' && saved !== null && 'gameSpeed' in saved ? saved.gameSpeed : undefined;
+		const saved = LS.get('preferences');
+		const speed = saved?.gameSpeed;
 		if (speed === 0 || speed === 1 || speed === 2) gameSpeed = speed;
 		preferencesLoaded = true;
 		ongamespeedchange?.(gameSpeed);
@@ -254,7 +253,7 @@
 
 	$effect(() => {
 		if (!preferencesLoaded) return;
-		writeJson(PREFERENCES_KEY, { gameSpeed });
+		LS.set({ preferences: { gameSpeed } });
 	});
 
 	// A completed ticket is celebrated once the table is quiet: lifted from the rail, traced on the board, stamped.

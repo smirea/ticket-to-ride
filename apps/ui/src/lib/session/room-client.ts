@@ -7,40 +7,45 @@ import type {
 	RoomSnapshot,
 	SubmitGameActionRequest,
 } from '@repo/shared/protocol';
-import { createRoom as newRoom, projectRoomSnapshot, type Room, type RoomCommand } from '@repo/shared/room';
-import { createPeerId, createRoomCode, createWebRtcTransport, type Transport } from '@stefan.inc/game-networking';
+import {
+	completedGame,
+	createRoom as newRoom,
+	projectRoomSnapshot,
+	type GameHistoryEntry,
+	type RoomCommand,
+} from '@repo/shared/room';
+import {
+	createGameId,
+	createGameReporter,
+	createPeerId,
+	createRoomCode,
+	createWebRtcTransport,
+	type GameReporter,
+	type Transport,
+} from '@stefan.inc/game-networking';
 import { RoomApiError } from './errors';
 import { RoomConnection, type RoomStatus } from './room-connection';
-import { debugId, preserveDebugId, readJson, removeItem, writeJson } from './storage';
+import { debugId, LS, preserveDebugId, type StoredSeat } from './storage';
 
 export { RoomApiError } from './errors';
 export { preserveDebugId } from './storage';
 
-const PLAYER_KEY = 'ticket-to-ride:player:v3';
-// The one table this browser is seated at, with the room as it last held it, to carry on from after a reload.
-const SEAT_KEY = 'ticket-to-ride:seat:v3';
-const PROFILE_KEY = 'ticket-to-ride:profile:v2';
+const REPORTS_KEY = 'reports';
 const ROOM_CODE_LENGTH = 4;
 
 export type RoomStreamStatus = RoomStatus | 'offline';
 
-interface Seat {
-	code: string;
-	state: Room | null;
-	version: number;
-}
-
 /** The id this browser plays as. It is made once and kept, so a reload sits back down as the same player. */
 export function getStoredPlayerId(): PlayerId {
-	const stored = readJson(PLAYER_KEY);
+	const stored = LS.get('player');
 	if (typeof stored === 'string' && stored) return stored;
 	const id = createPeerId();
-	writeJson(PLAYER_KEY, id);
+	LS.set({ player: id });
 	return id;
 }
 
-function storedSeat(): Seat | null {
-	const value = readJson(SEAT_KEY) as Partial<Seat> | null;
+function storedSeat(): StoredSeat | null {
+	const value = LS.get('seat');
 	if (typeof value !== 'object' || value === null || typeof value.code !== 'string') return null;
 	return { code: value.code, state: value.state ?? null, version: Number(value.version) || 0 };
 }
@@ -51,16 +56,16 @@ export function hasSeat(code: string): boolean {
 }
 
 export function loadPlayerProfile(): RoomPlayerProfile | null {
-	const value = readJson(PROFILE_KEY);
+	const value = LS.get('profile');
 	if (typeof value !== 'object' || value === null || !('name' in value) || !('color' in value)) return null;
-	const { name, color } = value as Record<string, unknown>;
+	const { name, color } = value;
 	if (typeof name !== 'string' || !name.trim()) return null;
 	if (!(PLAYER_COLORS as readonly unknown[]).includes(color)) return null;
-	return { name: name.trim(), color: color as RoomPlayerProfile['color'] };
+	return { name: name.trim(), color };
 }
 
 export function savePlayerProfile(profile: RoomPlayerProfile): void {
-	writeJson(PROFILE_KEY, { name: profile.name.trim(), color: profile.color });
+	LS.set({ profile: { name: profile.name.trim(), color: profile.color } });
 }
 
 export function normalizeRoomCode(value: string): string {
@@ -75,7 +80,20 @@ export function roomPageUrl(code: string): string {
 }
 
 let transport: Transport | undefined;
+let gameReporter: GameReporter<GameHistoryEntry> | undefined;
 let active: RoomConnection | null = null;
+
+function reporter(): GameReporter<GameHistoryEntry> {
+	gameReporter ??= createGameReporter<GameHistoryEntry>({
+		url: '/api/games',
+		storage: LS.storage(),
+		storageKey: REPORTS_KEY,
+	});
+	return gameReporter;
+}
+
+// Flush any finished games left over from a previous session as soon as the app opens.
+if (typeof window !== 'undefined') reporter();
 
 function connect(code: string, options: { create: boolean; fresh?: boolean }): RoomConnection {
 	// A connection that was refused stays the one for its table until the page asks for another (`reconnect`), so
@@ -96,13 +114,15 @@ function connect(code: string, options: { create: boolean; fresh?: boolean }): R
 		env: {
 			now: () => new Date(),
 			createSeed: () => crypto.randomUUID(),
+			createGameId: () => createGameId(code),
 			// Custom seeds are a debugging aid, taken when the browser that hosts the table is a debug tab.
 			enableDebugSeeds: debugId() !== null || new URLSearchParams(location.search).get('debug') === '1',
 		},
 		keep: kept => {
 			// A browser that only looked at a table it could not join keeps nothing of it.
-			if (storedSeat()?.code === code) writeJson(SEAT_KEY, { code, ...kept });
+			if (storedSeat()?.code === code) LS.set({ seat: { code, ...kept } });
 		},
+		report: reporter().observe(completedGame),
 	});
 	return active;
 }
@@ -149,11 +169,11 @@ export async function createRoom(body: CreateRoomRequest): Promise<RoomSnapshot>
 			continue;
 		}
 		// The seat is taken before the room exists, so that the room is kept from its first state on.
-		writeJson(SEAT_KEY, { code: connection.code, state: null, version: 0 });
+		LS.set({ seat: { code: connection.code, state: null, version: 0 } });
 		try {
 			return connection.open(env => newRoom(connection.code, connection.playerId, body, env));
 		} catch (error) {
-			removeItem(SEAT_KEY);
+			LS.delete('seat');
 			release(connection);
 			throw error;
 		}
@@ -170,11 +190,11 @@ export async function joinRoom(code: string, body: JoinRoomRequest): Promise<Roo
 	const connection = connect(normalized, { create: Boolean(seat) });
 	try {
 		await connection.arrive();
-		if (!seat) writeJson(SEAT_KEY, { code: normalized, state: null, version: 0 });
+		if (!seat) LS.set({ seat: { code: normalized, state: null, version: 0 } });
 		return await connection.request({ type: 'join', profile: body });
 	} catch (error) {
 		if (!seat) {
-			removeItem(SEAT_KEY);
+			LS.delete('seat');
 			release(connection);
 		}
 		throw error;
@@ -190,7 +210,7 @@ export async function leaveRoom(code: string): Promise<RoomSnapshot | null> {
 		// A live game is abandoned, never left. Any other failure is a table nobody is at, which is left by forgetting it.
 		if (error instanceof RoomApiError && error.status === 409) throw error;
 	}
-	removeItem(SEAT_KEY);
+	LS.delete('seat');
 	// The browser that hosts gives the room without it time to reach the others before it goes.
 	if (connection.hosting) await new Promise(resolve => setTimeout(resolve, 300));
 	release(connection);
@@ -253,7 +273,7 @@ export function openRoomStream(code: string, handlers: RoomStreamHandlers): Room
 			update: handlers.onupdate,
 			status: handlers.onstatus,
 			refused: error => {
-				if (error.status === 403) removeItem(SEAT_KEY);
+				if (error.status === 403) LS.delete('seat');
 				handlers.onrefused(error);
 			},
 		});

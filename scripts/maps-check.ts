@@ -107,6 +107,7 @@ function room(game: GameState): Room {
 		})),
 		settings: { mapId: game.mapId, maxPlayers: game.players.length as 2 | 3 | 4 | 5, customSeed: false },
 		seed: game.seed,
+		gameId: null,
 		game,
 		accepted: [],
 		createdAt: '',

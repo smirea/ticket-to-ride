@@ -1,13 +1,13 @@
 import { parseSave, toSave, type GameSession, type Save } from '@repo/game';
-import { readItem, removeItem, writeItem } from './storage';
+import { LS } from './storage';
 
-const SOLO_SAVE_KEY = 'ticket-to-ride:single-player:v2';
+const SOLO_SAVE_KEY = 'single-player';
 
 export type SoloSave = { save: Save } | { corrupt: true } | null;
 
 /** The saved solo game, checked in full by `parseSave`; a save that fails the check is reported, never loaded. */
 export function loadSoloSave(): SoloSave {
-	const raw = readItem(SOLO_SAVE_KEY);
+	const raw = LS.storage().getItem(SOLO_SAVE_KEY);
 	if (raw === null) return null;
 	try {
 		return { save: parseSave(JSON.parse(raw)) };
@@ -23,9 +23,15 @@ export function hasSoloSave(): boolean {
 
 /** False when the browser keeps the save only for this tab. */
 export function storeSoloSave(session: GameSession): boolean {
-	return writeItem(SOLO_SAVE_KEY, JSON.stringify(toSave(session)));
+	const encoded = JSON.stringify(toSave(session));
+	LS.storage().setItem(SOLO_SAVE_KEY, encoded);
+	try {
+		return globalThis.localStorage?.getItem(`${LS.prefix}${SOLO_SAVE_KEY}`) === encoded;
+	} catch {
+		return false;
+	}
 }
 
 export function clearSoloSave(): void {
-	removeItem(SOLO_SAVE_KEY);
+	LS.storage().removeItem(SOLO_SAVE_KEY);
 }

@@ -9,6 +9,8 @@ import {
 	type AnimationCue,
 	type Command,
 	type GameState,
+	type MapId,
+	type PlayerColor,
 	type PlayerId,
 } from '@repo/game';
 import type {
@@ -45,12 +47,35 @@ export interface Room {
 	players: RoomPlayer[];
 	settings: PublicRoomSettings;
 	seed: string;
+	gameId: string | null;
 	game: GameState | null;
 	accepted: AcceptedAction[];
 	createdAt: string;
 	updatedAt: string;
 	finishedAt: string | null;
 	finishedReason: RoomFinishedReason | null;
+}
+
+export interface GameHistoryPlayer {
+	id: PlayerId;
+	name: string;
+	color: PlayerColor;
+	score: number;
+	rank: number;
+	routePoints: number;
+	ticketPoints: number;
+	completedTickets: number;
+	longestPath: number;
+	longestRouteBonus: number;
+}
+
+export interface GameHistoryEntry {
+	roomCode: RoomCode;
+	mapId: MapId;
+	endedAt: string;
+	turns: number;
+	winnerIds: PlayerId[];
+	players: GameHistoryPlayer[];
 }
 
 /** What a player asks of the room. The browser that hosts it applies each with `applyRoomCommand`. */
@@ -78,6 +103,7 @@ export class RoomError extends Error {
 export interface RoomEnv {
 	now: () => Date;
 	createSeed: () => string;
+	createGameId?: () => string;
 	// Custom seeds are a debugging aid: a table only takes one when its host runs with them on.
 	enableDebugSeeds: boolean;
 }
@@ -100,6 +126,7 @@ export function createRoom(code: RoomCode, hostId: PlayerId, request: CreateRoom
 		players: [seat(hostId, request, timestamp)],
 		settings,
 		seed,
+		gameId: null,
 		game: null,
 		accepted: [],
 		createdAt: timestamp,
@@ -196,7 +223,8 @@ export function applyRoomCommand(room: Room, playerId: PlayerId, command: RoomCo
 				seed: room.seed,
 				players: players.map(player => ({ id: player.id, name: player.name, color: player.color, isBot: false })),
 			});
-			return changed({ game, phase: 'playing' });
+			const gameId = env.createGameId?.() ?? `${room.code}:${crypto.randomUUID()}`;
+			return changed({ gameId, game, phase: 'playing' });
 		}
 		case 'action': {
 			requirePlayer(room, playerId);
@@ -251,6 +279,85 @@ export function projectRoomSnapshot(room: Room, viewerId: PlayerId): RoomSnapsho
 		finishedAt: room.finishedAt,
 		finishedReason: room.finishedReason,
 	};
+}
+
+const ROOM_CODE = /^[A-Z]{4}$/;
+
+/** The shared game id and history entry of a completed game, or null while in progress or abandoned. */
+export function completedGame(room: Room): { id: string; entry: GameHistoryEntry } | null {
+	if (
+		room.phase !== 'finished' ||
+		room.finishedReason !== 'game-over' ||
+		!room.gameId ||
+		!room.finishedAt ||
+		!room.game?.finalResults
+	) {
+		return null;
+	}
+	const phase = phaseOf(room.game);
+	if (phase.type !== 'game-over') return null;
+
+	const playersById = new Map(room.game.players.map(player => [player.id, player]));
+	return {
+		id: room.gameId,
+		entry: {
+			roomCode: room.code,
+			mapId: room.settings.mapId,
+			endedAt: room.finishedAt,
+			turns: room.game.turnNumber,
+			winnerIds: [...phase.winnerIds],
+			players: room.game.finalResults.map(result => {
+				const player = playersById.get(result.playerId);
+				return {
+					id: result.playerId,
+					name: player?.name ?? result.playerId,
+					color: player?.color ?? 'red',
+					score: result.finalScore,
+					rank: result.rank,
+					routePoints: result.routePoints,
+					ticketPoints: result.ticketPoints,
+					completedTickets: result.completedTickets,
+					longestPath: result.longestPath,
+					longestRouteBonus: result.longestRouteBonus,
+				};
+			}),
+		},
+	};
+}
+
+function isHistoryPlayer(value: unknown): value is GameHistoryPlayer {
+	const player = value as Partial<GameHistoryPlayer> | null;
+	return (
+		typeof player === 'object' &&
+		player !== null &&
+		typeof player.id === 'string' &&
+		typeof player.name === 'string' &&
+		typeof player.color === 'string' &&
+		typeof player.score === 'number' &&
+		typeof player.rank === 'number'
+	);
+}
+
+export function parseGameHistoryEntry(raw: unknown, id: string): GameHistoryEntry {
+	const entry = raw as Partial<GameHistoryEntry> | null;
+	if (
+		typeof entry !== 'object' ||
+		entry === null ||
+		typeof entry.roomCode !== 'string' ||
+		!ROOM_CODE.test(entry.roomCode) ||
+		!id.startsWith(`${entry.roomCode}:`) ||
+		typeof entry.mapId !== 'string' ||
+		!findGameMap(entry.mapId) ||
+		typeof entry.endedAt !== 'string' ||
+		Number.isNaN(Date.parse(entry.endedAt)) ||
+		typeof entry.turns !== 'number' ||
+		!Array.isArray(entry.winnerIds) ||
+		!Array.isArray(entry.players) ||
+		!entry.players.every(isHistoryPlayer)
+	) {
+		throw new Error('Invalid game');
+	}
+	return entry as GameHistoryEntry;
 }
 
 function resolveSettings(

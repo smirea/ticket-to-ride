@@ -1,6 +1,15 @@
 import { describe, expect, test } from 'bun:test';
 import { chooseBotCommand, type Command, type PlayerId } from '@repo/game';
-import { applyRoomCommand, createRoom, projectRoomSnapshot, RoomError, type Room, type RoomCommand } from './room';
+import {
+	applyRoomCommand,
+	completedGame,
+	createRoom,
+	parseGameHistoryEntry,
+	projectRoomSnapshot,
+	RoomError,
+	type Room,
+	type RoomCommand,
+} from './room';
 import { parseRoomMsg } from './schemas';
 
 const ALICE: PlayerId = 'p_alice';
@@ -8,6 +17,7 @@ const BOB: PlayerId = 'p_bob';
 const env = (enableDebugSeeds = true) => ({
 	now: () => new Date('2026-07-20T12:00:00.000Z'),
 	createSeed: () => 'random-seed',
+	createGameId: () => 'KQXM:game-1',
 	enableDebugSeeds,
 });
 
@@ -181,7 +191,18 @@ describe('game actions', () => {
 			room = playMove(room, `move-${move}`);
 		}
 		expect([room.phase, room.finishedReason]).toEqual(['finished', 'game-over']);
+		expect(room.gameId).toBe('KQXM:game-1');
+		const report = completedGame(room);
+		expect(report?.id).toBe('KQXM:game-1');
+		expect(report?.entry.roomCode).toBe('KQXM');
+		expect(report?.entry.players).toHaveLength(2);
+		expect(parseGameHistoryEntry(report!.entry, report!.id)).toEqual(report!.entry);
 		expect(JSON.stringify(started)).toBe(before);
+	});
+
+	test('abandoned games do not produce a finished-game report', () => {
+		const finished = apply(startTable(), BOB, { type: 'abandon' });
+		expect(completedGame(finished)).toBeNull();
 	});
 });
 

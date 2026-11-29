@@ -13,6 +13,7 @@
 	},
 	"dependencies": {
 		"@repo/game": "workspace:*",
-		"@repo/shared": "workspace:*"
+		"@repo/shared": "workspace:*",
+		"@stefan.inc/game-networking": "^0.4.0"
 	}
 }

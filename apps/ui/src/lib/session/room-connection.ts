@@ -35,6 +35,8 @@ export interface RoomConnectionOptions {
 	env: RoomEnv;
 	// Called with the room to keep for a reload, each time it changes.
 	keep: (kept: { state: Room; version: number }) => void;
+	// Called with every room state this browser holds, for reporting finished games through an outbox.
+	report?: (room: Room) => void;
 }
 
 const ANSWER_TIMEOUT_MS = 10_000;
@@ -78,6 +80,7 @@ export class RoomConnection {
 			parseMsg: parseRoomMsg,
 			parsePresence: () => null,
 			parseState: raw => parseRoom(raw, options.code),
+			...(options.report ? { report: options.report } : {}),
 			...(options.resume ? { resume: options.resume } : {}),
 		});
 		this.seated = this.isSeated(this.session.state);
