@@ -1,28 +1,26 @@
 <script lang="ts">
-	import type { GameAction, GameState } from '@repo/shared';
-	import { TERRAIN_NAMES } from '@repo/shared/mechanics/terrain-cards';
+	import { TERRAIN_NAMES, viewReject, type PlayerView } from '@repo/game';
+	import type { Send } from '..';
 	import TerrainCard from './TerrainCard.svelte';
 
-	let {
-		state,
-		send,
-		disabled,
-	}: {
-		state: GameState;
-		viewerId: string;
-		send: (action: GameAction) => unknown;
-		disabled: boolean;
-	} = $props();
-	const terrain = $derived(state.mechanics['terrain-cards']);
-	const blocked = $derived(disabled || state.phase.type !== 'turn');
-	const remaining = $derived((terrain?.deck.length ?? 0) + (terrain?.discard.length ?? 0));
+	let { view, send, disabled }: { view: PlayerView; send: Send; disabled: boolean } = $props();
+	const terrain = $derived(view.mechanics['terrain-cards']);
+	const remaining = $derived((terrain?.deckCount ?? 0) + (terrain?.discardCount ?? 0));
+	const canDraw = (index?: number) =>
+		!disabled &&
+		view.viewerId !== null &&
+		viewReject(view, {
+			type: 'draw-terrain-card',
+			playerId: view.viewerId,
+			...(index === undefined ? {} : { index }),
+		}) === null;
 </script>
 
 {#if terrain}
 	<section class="terrain-supply" aria-label="Terrain cards">
 		{#each terrain.faceUp as card, index (`${index}-${card}`)}
 			<button
-				disabled={blocked}
+				disabled={!canDraw(index)}
 				onclick={() => send({ type: 'draw-terrain-card', index })}
 				aria-label={`Draw ${TERRAIN_NAMES[card]} terrain card`}
 				title={TERRAIN_NAMES[card]}><TerrainCard terrain={card} /></button
@@ -30,7 +28,7 @@
 		{/each}
 		<button
 			class="deck"
-			disabled={blocked || remaining === 0}
+			disabled={!canDraw()}
 			onclick={() => send({ type: 'draw-terrain-card' })}
 			aria-label={`Draw a blind terrain card. ${remaining} remain.`}><TerrainCard count={remaining} /></button
 		>

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { Player } from '@repo/shared';
+	import type { PublicPlayerView } from '@repo/game';
 	import GameText from './GameText.svelte';
 
 	let {
@@ -9,8 +9,7 @@
 		message,
 		detail,
 	}: {
-		player: Player | undefined;
-		viewerId: string;
+		player: PublicPlayerView | undefined;
 		active: boolean;
 		yourTurn: boolean;
 		message: string;

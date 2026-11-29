@@ -1,10 +1,9 @@
 <script lang="ts">
-	import type { GameState } from '@repo/shared';
-	import { RAILROADS, dummyShareCount, railroad, stocksState } from '@repo/shared/mechanics/stocks';
+	import { RAILROADS, railroad, viewDummyShareCount, type PlayerView } from '@repo/game';
 	import ShareCertificate from './ShareCertificate.svelte';
 
-	let { state, viewerId }: { state: GameState; viewerId: string } = $props();
-	const shares = $derived(stocksState(state).holdings[viewerId] ?? []);
+	let { view }: { view: PlayerView } = $props();
+	const shares = $derived(view.mechanics.stocks?.myShares ?? []);
 	const owned = $derived(
 		Object.keys(RAILROADS)
 			.map(company => ({
@@ -13,8 +12,8 @@
 			}))
 			.filter(entry => entry.numbers.length > 0),
 	);
-	const dummy = $derived(dummyShareCount(state));
-	const revealed = $derived(stocksState(state).dummy?.revealed);
+	const dummy = $derived(viewDummyShareCount(view));
+	const revealed = $derived(view.mechanics.stocks?.dummy?.revealed);
 </script>
 
 {#if owned.length || dummy}

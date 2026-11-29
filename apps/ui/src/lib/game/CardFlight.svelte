@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import type { TrainCard as CardColor, DestinationTicket } from '@repo/shared';
+	import type { TrainCard as CardColor, DestinationTicket } from '@repo/game';
 	import TrainCard from './TrainCard.svelte';
 	import DestinationCard from './DestinationCard.svelte';
 	import type { PaperPose } from './paper-pose';
@@ -10,6 +10,7 @@
 		from,
 		to,
 		blind = false,
+		faceDown = false,
 		delay = 0,
 		onfinish,
 	}: {
@@ -18,6 +19,7 @@
 		from: PaperPose;
 		to: { x: number; y: number; width: number; height: number; angle?: number; count?: number };
 		blind?: boolean;
+		faceDown?: boolean;
 		delay?: number;
 		onfinish: () => void;
 	} = $props();
@@ -56,17 +58,20 @@
 	style:height={`${from.height}px`}
 	aria-hidden="true"
 >
-	{#if ticket}<DestinationCard {ticket} />{:else if color}<TrainCard {color} count={to.count} />{/if}
+	{#if ticket}<DestinationCard {ticket} />{:else if faceDown || !color}<TrainCard back />{:else}<TrainCard
+			{color}
+			count={to.count}
+		/>{/if}
 	{#if blind}<div class="reverse" style:animation-delay={`${delay}ms`}><TrainCard back /></div>{/if}
 </div>
 
 <style>
 	.card-flight {
 		position: fixed;
-		z-index: 150;
+		z-index: var(--z-flight);
 		pointer-events: none;
 		transform-origin: top left;
-		filter: drop-shadow(8px 18px 14px #30281d55);
+		filter: drop-shadow(var(--drop-flight));
 		will-change: transform;
 	}
 	.card-flight :global(.destination-card) {

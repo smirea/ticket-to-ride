@@ -1,25 +1,26 @@
 <script lang="ts">
-	import { gameMap, stationBorrowings, stationOwners, type GameState } from '@repo/shared';
-	import { playerColors, type BoardLayout } from '$lib/game/board/layout';
+	import { getGameMap, viewStationBorrowings, viewStationOwners, type PlayerView } from '@repo/game';
+	import { playerColor } from '$lib/design/tokens';
+	import type { BoardLayout } from '$lib/game/board/layout';
 	import StationIcon from './StationIcon.svelte';
-	let { state: gameState, layout }: { state: GameState; layout: BoardLayout; viewerId: string } = $props();
-	const map = $derived(gameMap(gameState));
+	let { view, layout }: { view: PlayerView; layout: BoardLayout } = $props();
+	const map = $derived(getGameMap(view.mapId));
 	const colorOf = (playerId: string) => {
-		const player = gameState.players.find(item => item.id === playerId);
-		return player ? playerColors[player.color] : '#777';
+		const player = view.players.find(item => item.id === playerId);
+		return player ? playerColor(player.color) : 'var(--route-gray)';
 	};
 	const stations = $derived(
-		Object.entries(stationOwners(gameState)).map(([cityId, owner]) => ({
+		Object.entries(viewStationOwners(view)).map(([cityId, owner]) => ({
 			cityId,
 			color: colorOf(owner),
 			p: layout.cityPoint(map.city(cityId)!, 0),
 		})),
 	);
-	// The borrowed routes only become final when the game ends, so they are shown then.
+	// The borrowed routes only become final when the game ends, and only then are every player's tickets known.
 	const borrowed = $derived(
-		gameState.phase.type === 'game-over'
-			? gameState.players.flatMap(player =>
-					stationBorrowings(gameState, player.id).map(route => ({
+		view.phase.type === 'game-over'
+			? view.players.flatMap(player =>
+					viewStationBorrowings(view, player.id).map(route => ({
 						key: `${player.id}-${route.id}`,
 						color: colorOf(player.id),
 						points: Array.from({ length: 17 }, (_, i) => layout.routePoint(route, i / 16))

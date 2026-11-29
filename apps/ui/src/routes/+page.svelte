@@ -1,14 +1,16 @@
 <script lang="ts">
 	import Brand from '$lib/game/Brand.svelte';
-	import { getCurrentRoom, preserveDebugId, roomPageUrl } from '$lib/multiplayer-client';
-	import { GAME_MAPS } from '@repo/shared';
+	import { getCurrentRoom, roomPageUrl } from '$lib/session/room-client';
+	import { hasSoloSave } from '$lib/session/solo-save';
+	import { preserveDebugId } from '$lib/session/storage';
+	import { GAME_MAPS } from '@repo/game';
 	import { onMount } from 'svelte';
 
 	let hasSavedGame = $state(false);
 	let currentRoomCode = $state('');
 
 	onMount(async () => {
-		hasSavedGame = Boolean(localStorage.getItem('ticket-to-ride:single-player:v1'));
+		hasSavedGame = hasSoloSave();
 		try {
 			currentRoomCode = (await getCurrentRoom())?.code ?? '';
 		} catch {
@@ -62,15 +64,12 @@
 </main>
 
 <style>
-	:global(html) {
-		color-scheme: light;
-	}
 	.home {
 		display: grid;
 		grid-template-rows: auto 1fr auto;
 		min-height: 100svh;
-		background: #f7f3e9;
-		color: #142d3e;
+		background: var(--surface-page);
+		color: var(--ink-primary);
 	}
 	nav,
 	footer {
@@ -81,7 +80,7 @@
 		padding: 1.4rem clamp(1.25rem, 5vw, 5rem);
 	}
 	nav {
-		border-bottom: 1px solid #dcd6c7;
+		border-bottom: 1px solid var(--border-page);
 	}
 	a {
 		color: inherit;
@@ -89,8 +88,8 @@
 	}
 	.small-link {
 		font-size: 0.75rem;
-		color: #667076;
-		border-bottom: 1px solid #bcb8aa;
+		color: var(--ink-muted);
+		border-bottom: 1px solid var(--border-paper);
 	}
 	.hero-layout {
 		display: grid;
@@ -103,7 +102,7 @@
 	}
 	.eyebrow {
 		margin: 0 0 1.7rem;
-		color: #a34a3d;
+		color: var(--action-rail-ink);
 		font-size: 0.7rem;
 		font-weight: 800;
 		letter-spacing: 0.15em;
@@ -111,7 +110,7 @@
 	}
 	h1 {
 		margin: 0;
-		font-family: Georgia, serif;
+		font-family: var(--font-serif);
 		font-size: clamp(3rem, 5vw, 5.2rem);
 		font-weight: 400;
 		letter-spacing: -0.045em;
@@ -121,7 +120,7 @@
 	.lede {
 		max-width: 32rem;
 		margin: 1.8rem 0;
-		color: #647077;
+		color: var(--ink-muted);
 		font-size: 1rem;
 		line-height: 1.75;
 	}
@@ -147,18 +146,18 @@
 			box-shadow 180ms ease;
 	}
 	.primary {
-		background: #b6493d;
-		color: white;
+		background: var(--action-rail);
+		color: var(--ink-on-dark);
 		box-shadow: 0 4px 10px #7a39211c;
 	}
 	.multiplayer {
-		border: 1px solid #c8c1b1;
-		background: #fffcf5;
+		border: 1px solid var(--border-paper);
+		background: var(--surface-paper);
 	}
 	.primary:hover,
 	.multiplayer:hover {
 		transform: translateY(-2px);
-		box-shadow: 0 7px 16px #64523b20;
+		box-shadow: var(--shadow-lifted);
 	}
 	.continue {
 		margin: 0.5rem;
@@ -168,9 +167,9 @@
 	.travel-print {
 		margin: 0;
 		padding: 0.7rem;
-		background: #fffcf4;
-		border: 1px solid #d5cbb7;
-		box-shadow: 0 12px 30px #75613f1a;
+		background: var(--surface-paper);
+		border: 1px solid var(--border-paper);
+		box-shadow: var(--shadow-print);
 		transform: rotate(2deg);
 	}
 	.travel-print img {
@@ -184,17 +183,36 @@
 		justify-content: space-between;
 		gap: 1rem;
 		padding: 1rem 0.4rem 0.5rem;
-		color: #69716b;
+		color: var(--ink-faint);
 		font-size: 0.62rem;
 		letter-spacing: 0.1em;
 		text-transform: uppercase;
 	}
 	footer {
-		border-top: 1px solid #dcd6c7;
-		color: #717b7d;
+		border-top: 1px solid var(--border-page);
+		color: var(--ink-faint);
 		font-size: 0.65rem;
 		letter-spacing: 0.12em;
 		text-transform: uppercase;
+	}
+	@media (max-width: 760px) {
+		.hero-layout {
+			grid-template-columns: minmax(0, 1fr);
+			padding-top: 2.5rem;
+		}
+		h1 {
+			font-size: clamp(2.4rem, 11vw, 3rem);
+		}
+		.travel-print {
+			transform: rotate(1deg);
+		}
+		.travel-print img {
+			height: auto;
+			aspect-ratio: 3 / 2;
+		}
+		.actions > a {
+			flex: 1 1 100%;
+		}
 	}
 	@media (prefers-reduced-motion: reduce) {
 		.primary,

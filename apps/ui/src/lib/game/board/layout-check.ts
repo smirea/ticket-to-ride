@@ -1,4 +1,4 @@
-import type { Route } from '@repo/shared';
+import type { Route } from '@repo/game';
 import type { Point } from '../../maps';
 import { ROUTE_MARKER_WIDTH, type BoardLayout } from './layout';
 

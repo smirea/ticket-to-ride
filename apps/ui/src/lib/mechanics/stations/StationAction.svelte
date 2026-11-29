@@ -1,49 +1,43 @@
 <script lang="ts">
 	import {
 		TRAIN_COLORS,
-		canBuildStation,
 		cityName,
-		gameMap,
-		nextStationCost,
-		stationOwners,
-		type GameAction,
-		type GameState,
+		getGameMap,
+		viewCanBuildStation,
+		viewNextStationCost,
+		viewStationOwners,
 		type TrainColor,
-	} from '@repo/shared';
+	} from '@repo/game';
 	import CardPayment from '$lib/game/CardPayment.svelte';
-	import { playerColors } from '$lib/game/board/layout';
-	import type { PickCity } from '$lib/mechanics';
+	import { playerColor } from '$lib/design/tokens';
+	import type { ActionProps } from '..';
 	import StationIcon from './StationIcon.svelte';
-	type Send = (action: GameAction) => unknown;
-	let {
-		state: gameState,
-		viewerId,
-		send,
-		disabled,
-		pickCity,
-	}: { state: GameState; viewerId: string; send: Send; disabled: boolean; pickCity: PickCity } = $props();
+	let { view, send, disabled, pickCity }: ActionProps = $props();
 	type Payment = { paymentColor: TrainColor; locomotives: number; cars: number };
-	const player = $derived(gameState.players.find(item => item.id === viewerId));
-	const cost = $derived(player ? nextStationCost(gameState, player.id) : undefined);
+	const player = $derived(view.players.find(item => item.id === view.viewerId));
+	const hand = $derived(view.self?.hand);
+	const cost = $derived(player ? viewNextStationCost(view, player.id) : undefined);
+	const freeCities = $derived(
+		getGameMap(view.mapId)
+			.cities.map(city => city.id)
+			.filter(id => !viewStationOwners(view)[id]),
+	);
 	let cityId = $state<string>();
 	let picking = $state(false);
+	// One payment per color held, topped up with locomotives, and one of locomotives alone; the engine keeps the legal ones.
 	const payments = $derived.by((): Payment[] => {
-		if (!player || cost === undefined) return [];
-		const options = TRAIN_COLORS.filter(color => player.hand[color] > 0).map(color => ({
+		const city = cityId ?? freeCities[0];
+		if (!hand || cost === undefined || !city) return [];
+		const options = TRAIN_COLORS.filter(color => hand[color] > 0).map(color => ({
 			paymentColor: color,
-			locomotives: Math.max(0, cost - player.hand[color]),
-			cars: Math.min(cost, player.hand[color]),
+			locomotives: Math.max(0, cost - hand[color]),
+			cars: Math.min(cost, hand[color]),
 		}));
-		if (player.hand.locomotive >= cost) options.push({ paymentColor: 'red', locomotives: cost, cars: 0 });
+		options.push({ paymentColor: 'red', locomotives: cost, cars: 0 });
 		return options
-			.filter(option => option.locomotives <= player.hand.locomotive)
+			.filter(option => viewCanBuildStation(view, city, option.paymentColor, option.locomotives) === null)
 			.sort((a, b) => a.locomotives - b.locomotives);
 	});
-	const freeCities = $derived(
-		gameMap(gameState)
-			.cities.map(city => city.id)
-			.filter(id => !stationOwners(gameState)[id]),
-	);
 
 	async function start() {
 		picking = true;
@@ -55,7 +49,7 @@
 	}
 	async function build(city: string, payment: Payment) {
 		cityId = undefined;
-		if (!player || canBuildStation(gameState, player, city, payment.paymentColor, payment.locomotives)) return;
+		if (viewCanBuildStation(view, city, payment.paymentColor, payment.locomotives) !== null) return;
 		await send({
 			type: 'build-station',
 			cityId: city,
@@ -70,8 +64,8 @@
 
 {#if cost !== undefined && player}
 	{#if cityId}
-		<div class="station-payment" role="group" aria-label={`Pay for a station in ${cityName(gameState, cityId)}`}>
-			<p><StationIcon color={playerColors[player.color]} size={16} /> {cityName(gameState, cityId)}</p>
+		<div class="station-payment" role="group" aria-label={`Pay for a station in ${cityName(view, cityId)}`}>
+			<p><StationIcon color={playerColor(player.color)} size={16} /> {cityName(view, cityId)}</p>
 			<div class="options">
 				{#each payments as payment (`${payment.paymentColor}-${payment.locomotives}`)}
 					<button
@@ -91,7 +85,7 @@
 			onclick={start}
 			aria-label={`Build a station for ${cost} ${cost === 1 ? 'card' : 'cards'}`}
 		>
-			<StationIcon color={playerColors[player.color]} size={22} /><span>Station</span><small>{cost}</small>
+			<StationIcon color={playerColor(player.color)} size={22} /><span>Station</span><small>{cost}</small>
 		</button>
 	{/if}
 {/if}

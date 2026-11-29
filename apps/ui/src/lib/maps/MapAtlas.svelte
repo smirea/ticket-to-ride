@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { GAME_MAPS } from '@repo/shared';
+	import { GAME_MAPS } from '@repo/game';
 	import { boardArt } from '.';
 	import { ATLAS_ASPECT, ATLAS_IMAGE, atlasPlace } from './atlas';
 

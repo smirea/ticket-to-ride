@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { TrainCard } from '@repo/shared';
+	import type { TrainCard } from '@repo/game';
 	let {
 		color,
 		x,

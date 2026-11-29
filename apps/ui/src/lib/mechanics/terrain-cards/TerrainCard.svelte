@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { Terrain } from '@repo/shared/mechanics/terrain-cards';
+	import type { Terrain } from '@repo/game';
 
 	let { terrain, count }: { terrain?: Terrain; count?: number } = $props();
 	const stripes: Record<Terrain, string[]> = {

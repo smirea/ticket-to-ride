@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { Player } from '@repo/shared';
+	import type { PublicPlayerView } from '@repo/game';
 	import type { Snippet } from 'svelte';
 	import { playerPortraitAssets } from './assets';
 	import PointsSeal from './PointsSeal.svelte';
@@ -14,7 +14,7 @@
 		completedTickets,
 		children,
 	}: {
-		player: Player;
+		player: PublicPlayerView;
 		viewerId: string;
 		active: boolean;
 		color: string;
@@ -22,19 +22,20 @@
 		completedTickets?: number;
 		children?: Snippet;
 	} = $props();
-	const handCount = $derived(Object.values(player.hand).reduce((sum, count) => sum + count, 0));
+	const handCount = $derived(player.handCount);
 	const completed = $derived(
-		completedTickets === undefined ? undefined : Math.max(0, Math.min(player.tickets.length, completedTickets)),
+		completedTickets === undefined ? undefined : Math.max(0, Math.min(player.ticketCount, completedTickets)),
 	);
-	const unfinished = $derived(completed === undefined ? undefined : player.tickets.length - completed);
+	const unfinished = $derived(completed === undefined ? undefined : player.ticketCount - completed);
 </script>
 
 <div
 	class="player-plaque"
+	data-player-plaque={player.id}
 	class:active
 	style:--player-color={color}
 	style:--rest-angle={`${[-0.7, 0.6, -0.4, 0.8, -0.6][index % 5]}deg`}
-	aria-label={`${player.name}: ${player.score} points, ${player.trains} trains, ${handCount} cards, ${player.tickets.length} tickets${completed === undefined ? '' : `, ${completed} completed, ${unfinished} unfinished`}`}
+	aria-label={`${player.name}: ${player.score} points, ${player.trains} trains, ${handCount} cards, ${player.ticketCount} tickets${completed === undefined ? '' : `, ${completed} completed, ${unfinished} unfinished`}`}
 	aria-current={active ? 'true' : undefined}
 >
 	<div class="portrait">
@@ -44,8 +45,8 @@
 		<div class="score"><span class="points-icon"><PointsSeal /></span><strong>{player.score}</strong></div>
 		<div class="ticket-counts">
 			{#if unfinished === undefined}
-				{#if player.tickets.length > 0}<span aria-label={`${player.tickets.length} tickets`}
-						><strong>{player.tickets.length}</strong><TicketCountIcon width={17} height={14} /></span
+				{#if player.ticketCount > 0}<span aria-label={`${player.ticketCount} tickets`}
+						><strong>{player.ticketCount}</strong><TicketCountIcon width={17} height={14} /></span
 					>{/if}
 			{:else}
 				{#if unfinished > 0}<span aria-label={`${unfinished} unfinished tickets`}

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { type DestinationTicket } from '@repo/shared';
+	import { type DestinationTicket } from '@repo/game';
 	import type { Snippet } from 'svelte';
 	import { boardArt } from '$lib/maps';
 	import GeneratedTicketArt from './GeneratedTicketArt.svelte';

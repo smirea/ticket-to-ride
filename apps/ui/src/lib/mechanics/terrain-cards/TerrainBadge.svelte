@@ -1,14 +1,13 @@
 <script lang="ts">
-	import type { GameState, Player } from '@repo/shared';
-	import { TERRAIN_NAMES, TERRAINS, terrainHand } from '@repo/shared/mechanics/terrain-cards';
+	import { TERRAIN_NAMES, TERRAINS, viewTerrainHand, type PlayerView, type PublicPlayerView } from '@repo/game';
 
-	let { state, player }: { state: GameState; player: Player } = $props();
-	const hand = $derived(terrainHand(state, player.id));
+	let { view, player }: { view: PlayerView; player: PublicPlayerView } = $props();
+	const hand = $derived(viewTerrainHand(view, player.id));
 	const leads = $derived(
 		Object.fromEntries(
 			TERRAINS.map(terrain => [
 				terrain,
-				hand[terrain] > 0 && state.players.every(other => terrainHand(state, other.id)[terrain] <= hand[terrain]),
+				hand[terrain] > 0 && view.players.every(other => viewTerrainHand(view, other.id)[terrain] <= hand[terrain]),
 			]),
 		),
 	);

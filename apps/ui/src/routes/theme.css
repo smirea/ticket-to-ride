@@ -1,25 +1,160 @@
+/*
+ * Single source of truth for Ticket to Travel's visual tokens: an early 20th-century grand railway atlas laid out
+ * on a warm linen table, with paper tickets, enamel card trays and brass seals. Components, SVG and docs use these
+ * semantic names (typed in `src/lib/design/tokens.ts`); raw colors, font families, shadows, motion curves and
+ * z-index values live here alone.
+ */
+:root,
 html[data-theme] {
-	color-scheme: dark;
-	--app-bg: #0d1117;
-	--app-text: #f4f7fb;
-	--app-muted: #9ca8b7;
-	--app-panel: #151b23;
-	--app-panel-text: #f4f7fb;
-	--app-border: #303946;
-	--app-accent: #7dd3b0;
-	--app-accent-ink: #07130f;
-	--app-error: #ff7b8a;
-}
-
-html[data-theme='light'] {
 	color-scheme: light;
-	--app-bg: #f8f5ed;
-	--app-text: #182e3e;
-	--app-muted: #5e6a72;
-	--app-panel: #ffffff;
-	--app-panel-text: #172026;
-	--app-border: #d5dde3;
-	--app-accent: #176b55;
-	--app-accent-ink: #ffffff;
-	--app-error: #b42335;
+
+	/* Typography roles */
+	--font-ui: Barlow, ui-sans-serif, system-ui, sans-serif;
+	--font-display: 'Barlow Condensed', Barlow, ui-sans-serif, sans-serif;
+	--font-serif: Georgia, 'Times New Roman', serif;
+	--font-mono: 'SFMono-Regular', ui-monospace, monospace;
+
+	/* The linen table and the pages around it */
+	--surface-page: #f7f3e9;
+	--surface-table: #f4eee2;
+	--surface-table-glow: #fffdf5;
+	--surface-table-edge: #eee8d9;
+
+	/* Paper and card stock */
+	--surface-paper: #fffcf5;
+	--surface-paper-light: #faf7ef;
+	--surface-paper-ruled: #f3efe4;
+	--surface-ticket: #f8f0da;
+	--surface-ticket-aged: #f7eed9;
+	--surface-ticket-shade: #eee7d4;
+	--surface-card-stock: #fff6df;
+	--surface-field: #fffaf0;
+	--border-page: #dcd6c7;
+	--border-paper: #d5cbb8;
+	--border-paper-strong: #b09b71;
+	--border-ticket: #c6b994;
+	--border-ticket-edge: #ccb991;
+	--border-field: #ccc2ad;
+
+	/* Inks */
+	--ink-primary: #142d3e;
+	--ink-table: #20333d;
+	--ink-muted: #647077;
+	--ink-faint: #787d71;
+	--ink-paper: #3a2f22;
+	--ink-paper-muted: #665d4c;
+	--ink-sepia: #68644d;
+	--ink-on-dark: #fff9e8;
+
+	/* Enamel market tray and brass fittings */
+	--surface-tray: #304943;
+	--surface-tray-deep: #1d322f;
+	--surface-tray-well: #091c1644;
+	--border-tray: #ac9465;
+	--brass: #d2be87;
+	--brass-deep: #9f854d;
+	--ink-brass: #3e4338;
+
+	/* Actions */
+	--action-primary: #244d60;
+	--action-primary-hover: #31647b;
+	--action-rail: #b6493d;
+	--action-rail-ink: #a34a3d;
+	--action-quiet: #fffcf5;
+
+	/* Railway player colors: board pieces, and the softer plaque inks */
+	--player-red: #cf201e;
+	--player-blue: #047ac1;
+	--player-green: #19854b;
+	--player-yellow: #efb900;
+	--player-black: #343c43;
+	--player-red-ink: #bc4a41;
+	--player-blue-ink: #367dac;
+	--player-green-ink: #49765a;
+	--player-yellow-ink: #b9952b;
+	--player-black-ink: #404851;
+
+	/* Painted route colors on the boards */
+	--route-red: #d4483d;
+	--route-orange: #dc8831;
+	--route-yellow: #e0be32;
+	--route-green: #359267;
+	--route-blue: #318fc4;
+	--route-purple: #a362ba;
+	--route-black: #343e43;
+	--route-white: #f4edd9;
+	--route-gray: #9b9f94;
+	--route-locomotive: #405e65;
+
+	/* Train card faces */
+	--card-red: #c13f36;
+	--card-orange: #db852b;
+	--card-yellow: #e1ba35;
+	--card-green: #437550;
+	--card-blue: #347ba7;
+	--card-purple: #895699;
+	--card-black: #424340;
+	--card-white: #eee5cc;
+	--card-locomotive: #354b55;
+	--card-back: #203f54;
+	--card-back-stripe: #38536a;
+	--card-back-edge: #ddd8c9;
+
+	/* Semantic signals */
+	--signal-focus: #388bad;
+	--signal-attention: #f5dfa0;
+	--signal-positive: #4e735f;
+	--signal-warning: #c08a39;
+	--signal-danger: #b42335;
+	--signal-danger-soft: #ffc1b5;
+	--surface-toast: rgb(6 17 21 / 0.84);
+	--ink-toast: #d7e6e1;
+
+	/* Physical elevation */
+	--shadow-paper: 0 2px 2px #8b79591c;
+	--shadow-lifted: 0 7px 16px #64523b20;
+	--shadow-print: 0 12px 30px #75613f1a;
+	--shadow-ticket: 0 2px 0 #ccb991, 0 4px 0 #f8f0da, 0 5px 0 #ccb991, 2px 9px 10px #54422626;
+	--shadow-dialog: inset 0 0 0 3px #fff9e799, 0 3px 0 #a99168, 0 10px 18px #3b2c2540, 0 30px 55px #3b2c2526;
+	--shadow-tray: inset 0 0 0 1px #c3aa6a50, 0 3px 0 #725b37, 0 6px 0 #372f21, 4px 14px 14px #3c302445;
+	--drop-card: 4px 13px 7px #352b2250;
+	--drop-card-lifted: 6px 20px 11px #352b2260;
+	--drop-flight: 8px 18px 14px #30281d55;
+
+	/* Motion */
+	--duration-fast: 160ms;
+	--duration-standard: 260ms;
+	--duration-deliberate: 420ms;
+	--duration-flight: 560ms;
+	--ease-paper: cubic-bezier(0.2, 0.8, 0.2, 1);
+	--ease-flight: cubic-bezier(0.22, 0.7, 0.25, 1);
+
+	/* Named stacking order */
+	--z-raised: 1;
+	--z-sidebar: 8;
+	--z-tray: 12;
+	--z-choosing: 13;
+	--z-ticket-sheet: 14;
+	--z-header: 20;
+	--z-phase-panel: 20;
+	--z-toast: 30;
+	--z-journal: 35;
+	--z-debug: 40;
+	--z-inspector: 50;
+	--z-celebration: 75;
+	--z-payment: 80;
+	--z-flight: 150;
+	--z-claim-flight: 160;
+	--z-hint: 1000;
+
+	/* Tailwind and base aliases */
+	--app-bg: var(--surface-page);
+	--app-text: var(--ink-primary);
+	--app-muted: var(--ink-muted);
+	--app-panel: var(--surface-paper);
+	--app-panel-text: var(--ink-primary);
+	--app-border: var(--border-page);
+	--app-accent: var(--action-rail);
+	--app-accent-ink: var(--ink-on-dark);
+	--app-error: var(--signal-danger);
 }

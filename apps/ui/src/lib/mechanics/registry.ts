@@ -1,4 +1,4 @@
-import type { MapMechanic } from '@repo/shared';
+import type { MapMechanic } from '@repo/game';
 import { bulletTrainsUi } from './bullet-trains';
 import { mandalasUi } from './mandalas';
 import { stationsUi } from './stations';

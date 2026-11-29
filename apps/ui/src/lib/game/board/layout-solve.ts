@@ -1,4 +1,4 @@
-import type { Route } from '@repo/shared';
+import type { Route } from '@repo/game';
 import type { BoardArt } from '../../maps';
 import { createBoardLayout, type BoardLayout } from './layout';
 import { layoutIssues, type LayoutIssue } from './layout-check';

@@ -108,6 +108,13 @@ export type CoreCommand =
 	| { type: 'pass'; playerId: PlayerId };
 export type Command = CoreCommand | MechanicCommand;
 
+/** A command as a client proposes it; whoever applies it binds the acting player (see `validateCommand`). */
+export type ClientCommand = Command extends infer C ? (C extends Command ? Omit<C, 'playerId'> : never) : never;
+
+export function commandFor(playerId: PlayerId, cmd: ClientCommand): Command {
+	return { ...cmd, playerId } as Command;
+}
+
 export interface GameState {
 	version: typeof SAVE_VERSION;
 	mapId: MapId;

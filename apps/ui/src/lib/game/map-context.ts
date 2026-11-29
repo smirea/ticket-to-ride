@@ -1,4 +1,4 @@
-import { gameMap, type GameMap } from '@repo/shared';
+import { gameMap, type GameMap } from '@repo/game';
 import { getContext, setContext } from 'svelte';
 
 const key = Symbol('game-map');

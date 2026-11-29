@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { railroad } from '@repo/shared/mechanics/stocks';
+	import { railroad } from '@repo/game';
 	import { RAILROAD_COLORS } from './railroads';
 
 	let { company, value, detail, corner }: { company: string; value: string; detail?: string; corner?: string } =

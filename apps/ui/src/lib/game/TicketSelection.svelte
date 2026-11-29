@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { type DestinationTicket, type TicketId } from '@repo/shared';
+	import { type DestinationTicket, type TicketId } from '@repo/game';
 	import { useGameMap } from './map-context';
 	import { ArrowRight, Check } from 'phosphor-svelte';
 	import { scale } from 'svelte/transition';

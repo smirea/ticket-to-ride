@@ -1,40 +1,40 @@
 <script lang="ts">
-	import type { ClaimOptions, GameState, Route } from '@repo/shared';
 	import {
-		availableCompanies,
-		bestShareChoice,
-		hasDummy,
 		railroad,
 		routeCompanies,
-		stocksState,
-	} from '@repo/shared/mechanics/stocks';
+		viewAvailableCompanies,
+		viewBestShareChoice,
+		viewHasDummy,
+		type ClaimOptions,
+		type PlayerView,
+		type Route,
+	} from '@repo/game';
 	import ShareCertificate from './ShareCertificate.svelte';
 
 	let {
-		state,
-		viewerId,
+		view,
 		route,
 		value,
 		onchange,
 	}: {
-		state: GameState;
-		viewerId: string;
+		view: PlayerView;
 		route: Route;
 		value: ClaimOptions;
 		onchange: (value: ClaimOptions) => void;
 	} = $props();
 
-	const viewer = $derived(state.players.find(player => player.id === viewerId));
-	const stocks = $derived(stocksState(state));
-	const choice = $derived(viewer ? bestShareChoice(state, viewer, route, value) : {});
+	const taken = $derived(view.mechanics.stocks?.taken ?? {});
+	const dummy = $derived(viewHasDummy(view));
+	const choice = $derived(viewBestShareChoice(view, route, value));
 	const companies = $derived(routeCompanies(route));
-	const open = $derived(availableCompanies(state, route));
+	const open = $derived(viewAvailableCompanies(view, route));
 	const afterOwn = $derived.by(() => {
 		if (!choice.company) return {};
-		return { ...stocks.taken, [choice.company]: (stocks.taken[choice.company] ?? 0) + 1 };
+		return { ...taken, [choice.company]: (taken[choice.company] ?? 0) + 1 };
 	});
-	const dummyOpen = $derived(choice.company ? availableCompanies(state, route, afterOwn) : []);
-	const held = (company: string) => stocks.holdings[viewerId]?.filter(share => share.company === company).length ?? 0;
+	const dummyOpen = $derived(choice.company ? viewAvailableCompanies(view, route, afterOwn) : []);
+	const held = (company: string) =>
+		view.mechanics.stocks?.myShares.filter(share => share.company === company).length ?? 0;
 
 	// The highlighted default comes from what this viewer can see, so send it rather than let the server pick.
 	$effect(() => {
@@ -44,8 +44,8 @@
 	});
 
 	function pickOwn(company: string) {
-		const taken = { ...stocks.taken, [company]: (stocks.taken[company] ?? 0) + 1 };
-		const keepDummy = value.dummyCompany && availableCompanies(state, route, taken).includes(value.dummyCompany);
+		const next = { ...taken, [company]: (taken[company] ?? 0) + 1 };
+		const keepDummy = value.dummyCompany && viewAvailableCompanies(view, route, next).includes(value.dummyCompany);
 		onchange({ stockCompany: company, ...(keepDummy ? { dummyCompany: value.dummyCompany } : {}) });
 	}
 </script>
@@ -53,9 +53,9 @@
 {#if companies.length}
 	<div class="stock-choice" role="group" aria-label="Stock share">
 		<div class="row" role="radiogroup" aria-label="Your share">
-			{#if hasDummy(state)}<span class="who">You</span>{/if}
+			{#if dummy}<span class="who">You</span>{/if}
 			{#each companies as company (company)}
-				{@const next = (stocks.taken[company] ?? 0) + 1}
+				{@const next = (taken[company] ?? 0) + 1}
 				<button
 					role="radio"
 					aria-checked={choice.company === company}
@@ -74,7 +74,7 @@
 				</button>
 			{/each}
 		</div>
-		{#if hasDummy(state) && dummyOpen.length}
+		{#if dummy && dummyOpen.length}
 			<div class="row dummy" role="radiogroup" aria-label="Dummy's share">
 				<span class="who">Dummy</span>
 				{#each dummyOpen as company (company)}

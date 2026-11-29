@@ -1,13 +1,8 @@
 <script lang="ts">
 	import Brand from '$lib/game/Brand.svelte';
 	import { goto } from '$app/navigation';
-	import {
-		PLAYER_COLORS,
-		type PlayerColor,
-		type RoomPlayerProfile,
-		type RoomSettings,
-		type RoomState,
-	} from '@repo/shared';
+	import { PLAYER_COLORS, type PlayerColor } from '@repo/game';
+	import type { MaxPlayers, RoomPlayerProfile, RoomSnapshot } from '@repo/shared/protocol';
 	import {
 		createRoom,
 		getCurrentRoom,
@@ -18,7 +13,7 @@
 		RoomApiError,
 		roomPageUrl,
 		savePlayerProfile,
-	} from '$lib/multiplayer-client';
+	} from '$lib/session/room-client';
 	import { onMount } from 'svelte';
 	import { slide } from 'svelte/transition';
 	let reduceMotion = $state(false);
@@ -36,9 +31,9 @@
 	let mode = $state<Mode>('create');
 	let name = $state('');
 	let color = $state<PlayerColor>('red');
-	let maxPlayers = $state<RoomSettings['maxPlayers']>(4);
+	let maxPlayers = $state<MaxPlayers>(4);
 	let roomCode = $state('');
-	let currentRoom = $state<RoomState | null>(null);
+	let currentRoom = $state<RoomSnapshot | null>(null);
 	let checkingRoom = $state(true);
 	let busy = $state(false);
 	let error = $state('');
@@ -145,7 +140,7 @@
 		{/if}
 
 		<div class="entry-card">
-			<div class="mode-tabs" aria-label="Room action">
+			<div class="mode-tabs" role="group" aria-label="Room action">
 				<button
 					type="button"
 					class:active={mode === 'create'}
@@ -208,7 +203,7 @@
 				<fieldset>
 					<legend>Color</legend>
 					<div class="colors">
-						{#each PLAYER_COLORS as playerColor}
+						{#each PLAYER_COLORS as playerColor (playerColor)}
 							<label title={colorNames[playerColor]}>
 								<input bind:group={color} type="radio" name="color" value={playerColor} />
 								<span class="swatch {playerColor}" aria-hidden="true"></span>
@@ -245,9 +240,6 @@
 </main>
 
 <style>
-	:global(html) {
-		color-scheme: light;
-	}
 	.lobby-page {
 		display: grid;
 		grid-template: auto 1fr / minmax(0, 1fr) minmax(0, 1fr);
@@ -570,6 +562,27 @@
 		to {
 			opacity: 1;
 			translate: 0 0;
+		}
+	}
+	@media (max-width: 860px) {
+		.lobby-page {
+			grid-template: auto auto 1fr / minmax(0, 1fr);
+		}
+		.intro {
+			justify-self: stretch;
+			width: 100%;
+			padding: 2rem 1.25rem 0;
+		}
+		h1 {
+			font-size: clamp(2.4rem, 11vw, 3.2rem);
+		}
+		.travel-art {
+			display: none;
+		}
+		.entry {
+			justify-self: center;
+			width: calc(100% - 2.5rem);
+			margin-top: 1rem;
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {

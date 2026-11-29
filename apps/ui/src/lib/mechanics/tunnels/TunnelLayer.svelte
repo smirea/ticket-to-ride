@@ -1,10 +1,10 @@
 <script lang="ts">
-	import { gameMap, type GameState } from '@repo/shared';
+	import { getGameMap, type PlayerView } from '@repo/game';
 	import { ROUTE_MARKER_WIDTH, type BoardLayout } from '$lib/game/board/layout';
-	let { state: gameState, layout }: { state: GameState; layout: BoardLayout; viewerId: string } = $props();
+	let { view, layout }: { view: PlayerView; layout: BoardLayout } = $props();
 	const markers = $derived(
-		gameMap(gameState)
-			.routes.filter(route => route.spec.tunnel && !gameState.claimedRoutes[route.id])
+		getGameMap(view.mapId)
+			.routes.filter(route => route.spec.tunnel && !view.claimedRoutes[route.id])
 			.flatMap(route =>
 				Array.from({ length: route.length }, (_, index) => {
 					const t = layout.routeMarkerT(route, index);

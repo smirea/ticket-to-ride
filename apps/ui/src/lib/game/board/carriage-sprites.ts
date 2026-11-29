@@ -1,4 +1,4 @@
-import type { Player, Route } from '@repo/shared';
+import type { PlayerColor, Route } from '@repo/game';
 import type { BoardLayout } from './layout';
 
 export type CarriageManifest = {
@@ -9,7 +9,7 @@ export type CarriageManifest = {
 	pixelsPerModelUnit: number;
 	headings: number;
 	headingStep: number;
-	sheets: Record<Player['color'], string>;
+	sheets: Record<PlayerColor, string>;
 };
 export type CarriageFrame = {
 	src: string;
@@ -54,7 +54,7 @@ export function carriageFrame(
 	layout: BoardLayout,
 	route: Route,
 	index: number,
-	color: Player['color'],
+	color: PlayerColor,
 ): CarriageFrame {
 	const t = layout.routeMarkerT(route, index);
 	const center = layout.routePoint(route, t);

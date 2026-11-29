@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import type { RoomState, SubmitGameActionRequest } from '@repo/shared';
-import { RoomActionOutbox } from './room-action-outbox';
-import { RoomApiError } from './multiplayer-client';
+import type { RoomSnapshot, SubmitGameActionRequest } from '@repo/shared/protocol';
+import { RoomActionOutbox } from './outbox';
+import { RoomApiError } from './room-client';
 
 const realSetTimeout = globalThis.setTimeout;
 // The outbox backs off between retries; the waits are skipped so the rule runs in milliseconds.
@@ -44,7 +44,7 @@ test('a move whose acknowledgment is lost is retried with the same action ID, bl
 	const restored = new RoomActionOutbox(
 		async request => {
 			expect(request).toEqual(requests[0]!);
-			return { room: { revision: 8 } as RoomState, acceptedActionId: request.actionId };
+			return { room: { revision: 8 } as RoomSnapshot, acceptedActionId: request.actionId };
 		},
 		saved,
 		'room',
