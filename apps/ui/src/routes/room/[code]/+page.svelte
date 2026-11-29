@@ -116,6 +116,8 @@
 			},
 			onrefused(cause) {
 				error = cause.message || 'This room is not available to you.';
+				// A removed player has no table to look at any more.
+				if (cause.status === 403) room = null;
 			},
 		});
 	}

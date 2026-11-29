@@ -78,7 +78,9 @@ let transport: Transport | undefined;
 let active: RoomConnection | null = null;
 
 function connect(code: string, options: { create: boolean; fresh?: boolean }): RoomConnection {
-	if (active?.code === code && active.status !== 'closed') return active;
+	// A connection that was refused stays the one for its table until the page asks for another (`reconnect`), so
+	// that a tab its player replaced does not quietly sit back down and take the seat from the newer one.
+	if (active?.code === code) return active;
 	active?.close();
 	transport ??= createWebRtcTransport({ signalUrl: new URL(__SIGNAL_URL__, location.href).href });
 	const seat = storedSeat();
@@ -163,6 +165,8 @@ export async function joinRoom(code: string, body: JoinRoomRequest): Promise<Roo
 	const normalized = normalizeRoomCode(code);
 	const seat = storedSeat();
 	if (seat && seat.code !== normalized) throw new RoomApiError('Leave your current room first.', 409);
+	// Joining is asking again: a connection this table closed, as it does on a removed player, is not kept.
+	if (active?.code === normalized && active.status === 'closed') release(active);
 	const connection = connect(normalized, { create: Boolean(seat) });
 	try {
 		await connection.arrive();

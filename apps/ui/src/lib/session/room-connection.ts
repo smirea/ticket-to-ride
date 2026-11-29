@@ -39,6 +39,8 @@ export interface RoomConnectionOptions {
 
 const ANSWER_TIMEOUT_MS = 10_000;
 const ARRIVAL_TIMEOUT_MS = 20_000;
+// How long a player's browser may be gone from a lobby before the table goes on without them.
+const LOBBY_ABSENCE_MS = 30_000;
 
 /**
  * One browser's seat at a table. The table has no server: whichever browser hosts it applies every player's
@@ -58,6 +60,9 @@ export class RoomConnection {
 	private arrivals: { resolve: (room: Room) => void; reject: (error: RoomApiError) => void }[] = [];
 	private seated = false;
 	private refusal: RoomApiError | null = null;
+	// When each lobby player this browser hosts for was first found gone.
+	private readonly absentSince = new Map<PlayerId, number>();
+	private readonly absenceTimer: ReturnType<typeof setInterval>;
 
 	constructor(options: RoomConnectionOptions) {
 		this.code = options.code;
@@ -80,6 +85,8 @@ export class RoomConnection {
 		this.session.on('state', room => this.show(room, this.cues.get(room.revision) ?? []));
 		this.session.on('message', (msg, from) => this.receive(msg, from as string as PlayerId));
 		this.session.on('status', () => this.announce());
+		this.session.on('peers', () => this.pruneLobby());
+		this.absenceTimer = setInterval(() => this.pruneLobby(), 5_000);
 		this.session.on('role', () => {
 			// Whoever was asked did not answer before the table changed hands; the move can be sent again.
 			this.failAnswers(new RoomApiError('The table changed hands. Try again.', 0));
@@ -185,6 +192,7 @@ export class RoomConnection {
 	}
 
 	close() {
+		clearInterval(this.absenceTimer);
 		this.failAnswers(new RoomApiError('You left the table.', 0));
 		this.failArrivals(new RoomApiError('You left the table.', 0));
 		this.session.close();
@@ -239,13 +247,44 @@ export class RoomConnection {
 		this.keep({ state: room, version: this.session.version });
 		for (const arrival of this.arrivals.splice(0)) arrival.resolve(room);
 		const here = this.isSeated(room);
-		if (this.seated && !here) return this.refuse(new RoomApiError('You were removed from the table.', 403));
+		if (this.seated && !here) {
+			// The table goes on without this browser, which stops following it.
+			this.refuse(new RoomApiError('You were removed from the table.', 403));
+			clearInterval(this.absenceTimer);
+			this.session.close();
+			return;
+		}
 		this.seated = here;
 		const snapshot = projectRoomSnapshot(room, this.playerId);
 		const mine = projectCuesForViewer(cues, this.playerId);
 		for (const listener of this.listeners) {
 			listener.status(this.status);
 			listener.update(snapshot, mine);
+		}
+	}
+
+	/**
+	 * A lobby does not wait on someone who closed the page: the browser that hosts takes them out once they have been
+	 * gone a while, which also hands the room on when it was theirs to start. A game under way waits for its players.
+	 */
+	private pruneLobby() {
+		const room = this.room;
+		if (!this.hosting || this.session.status !== 'connected' || room?.phase !== 'lobby') {
+			this.absentSince.clear();
+			return;
+		}
+		const here = new Set(this.session.peers.filter(peer => peer.connected).map(peer => peer.id as string));
+		const now = Date.now();
+		for (const player of room.players) {
+			if (here.has(player.id)) {
+				this.absentSince.delete(player.id);
+				continue;
+			}
+			const since = this.absentSince.get(player.id) ?? now;
+			this.absentSince.set(player.id, since);
+			if (now - since < LOBBY_ABSENCE_MS) continue;
+			this.absentSince.delete(player.id);
+			this.commit(this.apply(player.id, { type: 'leave' }));
 		}
 	}
 
