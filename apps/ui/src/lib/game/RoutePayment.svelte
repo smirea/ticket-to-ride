@@ -93,7 +93,9 @@
 			by = hy - uy * along - ux * side;
 		return `M${ox} ${oy} L${ax + ox} ${ay + oy} A${radius} ${radius} 0 1 0 ${bx + ox} ${by + oy} Z`;
 	}
+	let closing = false;
 	function position() {
+		if (closing) return;
 		const path = document.querySelector<SVGPathElement>(`#route-${routeId} .route-hitbox`);
 		const matrix = path?.getScreenCTM();
 		if (!path || !matrix || !container) return;
@@ -154,27 +156,47 @@
 		};
 	});
 	function preview(index?: number) {
+		if (closing) return;
 		active = index;
 		onpreview(index === undefined ? undefined : options[index]);
 	}
+	function choose(payment: RoutePayment) {
+		if (closing) return;
+		closing = true;
+		onchoose(payment);
+	}
+	function dismiss() {
+		if (closing) return;
+		closing = true;
+		onclose();
+	}
 	$effect(() => {
 		if (routeId && options.length) {
+			let cancelled = false;
 			preview();
-			void tick().then(position);
+			void tick().then(() => {
+				if (!cancelled) position();
+			});
+			return () => {
+				cancelled = true;
+			};
 		}
 	});
 	onMount(() => {
+		let mounted = true;
 		const trigger = document.activeElement;
 		position();
-		void tick().then(() =>
-			container?.querySelector<HTMLButtonElement>('.payment-option')?.focus({ preventScroll: true }),
-		);
+		void tick().then(() => {
+			if (mounted && !closing)
+				container?.querySelector<HTMLButtonElement>('.payment-option')?.focus({ preventScroll: true });
+		});
 
 		const keyboard = (event: KeyboardEvent) => {
+			if (closing) return;
 			if (event.key === 'Escape') {
 				event.preventDefault();
 				event.stopPropagation();
-				onclose();
+				dismiss();
 			}
 			if (event.key === 'Tab') {
 				const buttons = Array.from(container?.querySelectorAll<HTMLButtonElement>('button') ?? []);
@@ -187,6 +209,8 @@
 		window.addEventListener('resize', position);
 		window.addEventListener('scroll', position, true);
 		return () => {
+			mounted = false;
+			closing = true;
 			onpreview(undefined);
 			window.removeEventListener('keydown', keyboard);
 			window.removeEventListener('resize', position);
@@ -209,7 +233,7 @@
 	onpointerdown={event => event.preventDefault()}
 	onclick={event => {
 		event.stopPropagation();
-		onclose();
+		dismiss();
 	}}
 ></button>
 <div
@@ -222,6 +246,7 @@
 	style:top={`${y}px`}
 	style:visibility={placed ? 'visible' : 'hidden'}
 	transition:scale={{ start: 0.15, duration: reduceMotion ? 0 : 220 }}
+	onoutrostart={() => (closing = true)}
 >
 	<svg class="pin-shapes" width="1" height="1" aria-hidden="true">
 		{#each heads as head, i}
@@ -244,7 +269,7 @@
 			onpointerleave={() => preview()}
 			onfocus={() => preview(i)}
 			onblur={() => preview()}
-			onclick={() => onchoose(payment)}
+			onclick={() => choose(payment)}
 			aria-label={`Claim with ${payment.cars ? `${payment.cars} ${payment.paymentColor} car${payment.cars === 1 ? '' : 's'}` : ''}${payment.cars && payment.locomotives ? ' and ' : ''}${payment.locomotives ? `${payment.locomotives} locomotive${payment.locomotives === 1 ? '' : 's'}` : ''}`}
 		>
 			<span
@@ -269,7 +294,7 @@
 		style:left={`${closePosition.x - 11}px`}
 		style:top={`${closePosition.y - 11}px`}
 		aria-label="Cancel route payment"
-		onclick={onclose}><XIcon size={14} /></button
+		onclick={dismiss}><XIcon size={14} /></button
 	>
 	{#if mostExtra > 0}
 		<div

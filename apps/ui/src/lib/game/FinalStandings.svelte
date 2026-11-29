@@ -34,7 +34,8 @@
 			<div class="who">
 				<strong>{player?.id === view.viewerId ? 'You' : player?.name}</strong>
 				<small
-					>{result.completedTickets} tickets connected{#if map.rules.longestPathBonus}
+					>{result.completedTickets}
+					{result.completedTickets === 1 ? 'ticket' : 'tickets'} connected{#if map.rules.longestPathBonus}
 						· longest trail {result.longestPath}{/if}</small
 				>
 			</div>
