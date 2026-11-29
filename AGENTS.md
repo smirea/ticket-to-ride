@@ -4,15 +4,17 @@
 - Language: TypeScript, Svelte
 - UI: SvelteKit SPA
 - Styling: Svelte CSS with Tailwind CSS v4 available
-- Data Fetching: Fetch API and server-sent events
+- Multiplayer: peer to peer over WebRTC (`@stefan.inc/game-networking`)
 - Linting: Oxlint + oxfmt
 - Git Hooks: Lefthook
 
 # Architecture
 
 - `packages/game` (`@repo/game`): the deterministic Effect Stack rules engine, maps, mechanics, bots, `PlayerView` projection, `AnimationCue` timeline, saves and recordings. `reject()` is the single legality oracle; the UI asks it through the `view*` helpers. See `packages/game/AGENTS.md`.
-- `packages/shared` (`@repo/shared`): wire contracts (`protocol.ts`), `StateFeed`/`StateMirror` patch sync (`sync.ts`), request schemas (`schemas.ts`) and the generated env reader (`env.ts`). See `packages/shared/AGENTS.md`.
-- `apps/server` (`@repo/server`): the authoritative Bun server with SQLite rooms, bearer sessions and patch-synced Fetch-SSE streams; it serves the built UI for `bun run start`. See `apps/server/AGENTS.md`.
+- `packages/shared` (`@repo/shared`): what every browser at a table shares: the room and its rules (`room.ts`, `applyRoomCommand`), what a player may see of it (`projectRoomSnapshot`), the messages that cross the table (`protocol.ts`, `schemas.ts`) and the generated env reader (`env.ts`). See `packages/shared/AGENTS.md`.
+- Multiplayer has no game server. A table lives in its players' browsers over `@stefan.inc/game-networking` (`~/code/game-networking`): one browser hosts the room and applies every command, the rest mirror it, and when the host leaves another carries on from the room it held. Players are trusted, so every browser holds the whole room and shows its player only their own view. Room codes are four letters. A networking fix that is not about this game is made in that package and released, never patched in here.
+- `apps/signal` (`@repo/signal`): the Cloudflare Worker that introduces the browsers at a table. See `apps/signal/AGENTS.md`.
+- `apps/server` (`@repo/server`): a Bun server that answers a status check and serves the built UI for `bun run start`. See `apps/server/AGENTS.md`.
 - `apps/ui` (`@repo/ui`): the SvelteKit SPA; Vite serves it in dev and proxies same-origin `/api/*` to Bun. See `apps/ui/AGENTS.md` and `DESIGN.md`.
 - `apps/playtest` (`@repo/playtest`): the in-process playtest lab, CLI daemon and `./scripts/play-game.ts`. See `apps/playtest/README.md`.
 - Maps are registered in `packages/game/src/maps` (engine) and `apps/ui/src/lib/maps` (board art); mechanics in `packages/game/src/mechanics` and `apps/ui/src/lib/mechanics`. To add a map, follow `.claude/skills/add-map/SKILL.md`.
@@ -38,7 +40,7 @@
 - Global styles are imported from `apps/ui/src/routes/layout.css`.
 - Theme tokens live in `apps/ui/src/routes/theme.css`.
 - Prefer Svelte component CSS for styling. Use Tailwind only for small inline layout utilities when that is simpler than adding a class.
-- Multiplayer uses typed Fetch API requests with a bearer session token and a Fetch-SSE stream of `StateMirror` patches (`apps/ui/src/lib/session/`).
+- Multiplayer goes through `apps/ui/src/lib/session/room-client.ts`, whose functions the pages call as they would a server's; underneath is a `RoomConnection` to the table.
 
 # Local Dev Hosts
 

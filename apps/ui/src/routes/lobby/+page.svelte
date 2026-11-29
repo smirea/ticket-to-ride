@@ -76,8 +76,8 @@
 			error = 'Keep your name to 32 characters.';
 			return;
 		}
-		if (mode === 'join' && roomCode.length !== 6) {
-			error = 'Enter the six-character room code.';
+		if (mode === 'join' && roomCode.length !== 4) {
+			error = 'Enter the four-letter room code.';
 			return;
 		}
 
@@ -103,7 +103,7 @@
 
 <svelte:head>
 	<title>Multiplayer lobby — Ticket to Travel</title>
-	<meta name="description" content="Create a private Ticket to Ride room or join friends with a six-character code." />
+	<meta name="description" content="Create a private Ticket to Ride room or join friends with a four-letter code." />
 </svelte:head>
 
 <main class="lobby-page">
@@ -166,7 +166,7 @@
 					<span>
 						{mode === 'create'
 							? 'You’ll get a room code to share after creating the table.'
-							: 'Ask the host for the six-character code shown in their room.'}
+							: 'Ask the host for the four-letter code shown in their room.'}
 					</span>
 				</div>
 
@@ -178,8 +178,8 @@
 							name="room-code"
 							value={roomCode}
 							oninput={updateCode}
-							placeholder="ABC234"
-							maxlength="6"
+							placeholder="KQXM"
+							maxlength="4"
 							autocomplete="off"
 							spellcheck="false"
 							aria-describedby="code-help"

@@ -1,3 +1,3 @@
 export * from './protocol';
-export * from './sync';
+export * from './room';
 export * from './schemas';

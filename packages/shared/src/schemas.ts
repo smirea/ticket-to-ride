@@ -1,13 +1,7 @@
-import { PLAYER_COLORS } from '@repo/game';
+import { PLAYER_COLORS, type AnimationCue } from '@repo/game';
 import { z } from 'zod';
-import type {
-	CreateRoomRequest,
-	JoinRoomRequest,
-	RemovePlayerRequest,
-	SetReadyRequest,
-	SubmitGameActionRequest,
-	UpdateRoomSettingsRequest,
-} from './protocol';
+import type { CreateRoomRequest, JoinRoomRequest, RoomMsg } from './protocol';
+import type { RoomCommand } from './room';
 
 export type RequestSchema<T> = z.ZodType<T>;
 
@@ -27,35 +21,49 @@ const debugSeed = z
 	.min(1, 'debugSeed must contain 1 to 80 characters.')
 	.max(80, 'debugSeed must contain 1 to 80 characters.');
 
-const settingsShape = { mapId: mapId.optional(), maxPlayers: maxPlayers.optional(), debugSeed: debugSeed.optional() };
+const settings = z.strictObject({
+	mapId: mapId.optional(),
+	maxPlayers: maxPlayers.optional(),
+	debugSeed: debugSeed.optional(),
+});
 
 export const JoinRoomRequestSchema = z.strictObject({ name, color }) satisfies z.ZodType<JoinRoomRequest>;
 
 export const CreateRoomRequestSchema = z.strictObject({
 	name,
 	color,
-	settings: z.strictObject(settingsShape).optional(),
+	settings: settings.optional(),
 }) satisfies z.ZodType<CreateRoomRequest>;
 
-export const UpdateRoomSettingsRequestSchema = z.strictObject(
-	settingsShape,
-) satisfies z.ZodType<UpdateRoomSettingsRequest>;
+/** The game action inside stays `unknown` here: the room parses it with `validateCommand`. */
+export const RoomCommandSchema = z.discriminatedUnion('type', [
+	z.strictObject({ type: z.literal('join'), profile: JoinRoomRequestSchema }),
+	z.strictObject({ type: z.literal('leave') }),
+	z.strictObject({ type: z.literal('abandon') }),
+	z.strictObject({ type: z.literal('ready'), ready: z.boolean('ready must be a boolean.') }),
+	z.strictObject({ type: z.literal('settings'), settings }),
+	z.strictObject({ type: z.literal('remove'), playerId: z.string().min(1).max(64) }),
+	z.strictObject({ type: z.literal('start') }),
+	z.strictObject({
+		type: z.literal('action'),
+		expectedRevision: z.int('expectedRevision must be a revision.').min(1, 'expectedRevision must be a revision.'),
+		actionId: z.string().regex(ACTION_ID_PATTERN, 'actionId is invalid.'),
+		action: z.unknown(),
+	}),
+]) satisfies z.ZodType<RoomCommand>;
 
-export const SetReadyRequestSchema = z.strictObject({
-	ready: z.boolean('ready must be a boolean.'),
-}) satisfies z.ZodType<SetReadyRequest>;
+const requestId = z.string().min(1).max(64);
 
-export const RemovePlayerRequestSchema = z.strictObject({
-	playerId: z.string().min(1).max(64),
-}) satisfies z.ZodType<RemovePlayerRequest>;
+// A plain union: two of these share the tag `result`, which a discriminated union does not take.
+const RoomMsgSchema = z.union([
+	z.strictObject({ t: z.literal('request'), id: requestId, command: RoomCommandSchema }),
+	z.strictObject({ t: z.literal('result'), id: requestId, ok: z.literal(true) }),
+	z.strictObject({ t: z.literal('result'), id: requestId, ok: z.literal(false), error: z.string(), status: z.int() }),
+	// Cues come from the host, which made them with the engine.
+	z.strictObject({ t: z.literal('cues'), revision: z.int().min(1), cues: z.array(z.custom<AnimationCue>()) }),
+]);
 
-export const SubmitGameActionRequestSchema = z.strictObject({
-	expectedRevision: z.int('expectedRevision must be a revision.').min(1, 'expectedRevision must be a revision.'),
-	actionId: z.string().regex(ACTION_ID_PATTERN, 'actionId is invalid.'),
-	action: z.unknown(),
-}) satisfies z.ZodType<SubmitGameActionRequest>;
-
-/** Parses a request body, or returns one readable message naming what is wrong with it. */
+/** Parses a request, or returns one readable message naming what is wrong with it. */
 export function parseRequest<T>(
 	schema: RequestSchema<T>,
 	raw: unknown,
@@ -65,4 +73,9 @@ export function parseRequest<T>(
 	const issue = result.error.issues[0]!;
 	const path = issue.path.join('.');
 	return { ok: false, error: path && !issue.message.startsWith(path) ? `${path}: ${issue.message}` : issue.message };
+}
+
+/** The boundary for everything a browser is sent across the table. Throws on anything that is not a `RoomMsg`. */
+export function parseRoomMsg(raw: unknown): RoomMsg {
+	return RoomMsgSchema.parse(raw) as RoomMsg;
 }

@@ -8,7 +8,7 @@
 	"type": "module",
 	"scripts": {
 		"build": "bun --filter @repo/ui build && bun --filter @repo/server typecheck",
-		"dev": "concurrently --raw -k -s first \"bun --filter @repo/server dev\" \"bun --filter @repo/ui dev --host 127.0.0.1\"",
+		"dev": "concurrently --raw -k -s first \"bun --filter @repo/server dev\" \"bun --filter @repo/ui dev --host 127.0.0.1\" \"bun --filter @repo/signal dev\"",
 		"format": "oxfmt --write .",
 		"lint": "oxlint --fix && oxfmt --write .",
 		"lint:check": "oxlint && oxfmt --check . && bun run lint:tailwind",
@@ -19,7 +19,7 @@
 		"server:typecheck": "bun --filter @repo/server typecheck",
 		"start": "bun --filter @repo/server start",
 		"test": "bun test --pass-with-no-tests",
-		"typecheck": "bun --filter @repo/game typecheck && bun --filter @repo/ui check && bun --filter @repo/server typecheck && bun --filter @repo/playtest typecheck && bun check -p scripts",
+		"typecheck": "bun --filter @repo/game typecheck && bun --filter @repo/ui check && bun --filter @repo/server typecheck && bun --filter @repo/signal typecheck && bun --filter @repo/playtest typecheck && bun check -p scripts",
 		"ui:build": "bun --filter @repo/ui build",
 		"ui:check": "bun --filter @repo/ui check",
 		"ui:dev": "bun --filter @repo/ui dev --host 127.0.0.1",

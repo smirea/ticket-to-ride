@@ -12,20 +12,21 @@
 		abandonRoom,
 		getRoom,
 		getStoredPlayerId,
-		hasSessionCredentials,
+		hasSeat,
 		leaveRoom as leaveRoomRequest,
 		loadPlayerProfile,
 		normalizeRoomCode,
+		openRoomStream,
 		preserveDebugId,
 		removeRoomPlayer,
-		RoomApiError,
 		savePlayerProfile,
 		setRoomReady,
 		startRoom,
 		submitRoomAction,
 		updateRoomSettings,
+		type RoomStream,
+		type RoomStreamStatus,
 	} from '$lib/session/room-client';
-	import { openRoomStream, type RoomStream, type RoomStreamStatus } from '$lib/session/room-stream';
 	import { debugId, keyValueStore } from '$lib/session/storage';
 	import { DEFAULT_MAP_ID, getGameMap, type AnimationCue, type ClientCommand } from '@repo/game';
 	import type { MaxPlayers, RoomPlayer, RoomSnapshot } from '@repo/shared/protocol';
@@ -73,7 +74,7 @@
 
 	onMount(() => {
 		lobbyHref = preserveDebugId('/lobby');
-		if (!hasSessionCredentials()) {
+		if (!hasSeat(roomCode)) {
 			connection = 'closed';
 			error = 'Join this room from the lobby first.';
 			return;
@@ -114,15 +115,7 @@
 				if (status === 'closed' && !error) notice = 'This room has closed.';
 			},
 			onrefused(cause) {
-				error =
-					cause.status === 401
-						? 'Your session has ended. Join the room again from the lobby.'
-						: cause.message || 'This room is not available to you.';
-			},
-			onresync() {
-				void getRoom(roomCode)
-					.then(next => applyRoom(next))
-					.catch(() => {});
+				error = cause.message || 'This room is not available to you.';
 			},
 		});
 	}
@@ -289,8 +282,6 @@
 	}
 
 	function messageFrom(cause: unknown): string {
-		if (cause instanceof RoomApiError && cause.status === 401)
-			return 'Your session has ended. Join again from the lobby.';
 		return cause instanceof Error ? cause.message : 'The room request failed.';
 	}
 
@@ -397,7 +388,7 @@
 				<h1>{roomCode}</h1>
 				<span>{error || 'Preparing your table…'}</span>
 				<div class="loading-actions">
-					<button type="button" onclick={reconnect} disabled={!hasSessionCredentials()}>Try again</button>
+					<button type="button" onclick={reconnect} disabled={!hasSeat(roomCode)}>Try again</button>
 					<a href={lobbyHref}>Return to lobby</a>
 				</div>
 			</section>

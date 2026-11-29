@@ -1,174 +1,31 @@
-import type { PlayerId } from '@repo/game';
-import {
-	CreateRoomRequestSchema,
-	JoinRoomRequestSchema,
-	RemovePlayerRequestSchema,
-	SetReadyRequestSchema,
-	SubmitGameActionRequestSchema,
-	UpdateRoomSettingsRequestSchema,
-	parseRequest,
-	type RequestSchema,
-} from '@repo/shared/schemas';
-import { hashSessionToken, parseBearerToken } from './auth';
-import { projectRoomSnapshot } from './projection';
-import { RoomError, type RoomService } from './room-service';
-
 export interface AppOptions {
-	service: RoomService;
 	uiBuildPath?: URL;
 }
 
-export function createRequestHandler({ service, uiBuildPath }: AppOptions) {
-	const handle = routeRequest({ service, uiBuildPath });
-	return async (request: Request): Promise<Response> => compressJson(request, await handle(request));
-}
-
-function acceptsGzip(request: Request): boolean {
-	return request.headers.get('Accept-Encoding')?.includes('gzip') ?? false;
-}
-
-async function compressJson(request: Request, response: Response): Promise<Response> {
-	if (!acceptsGzip(request) || !response.headers.get('Content-Type')?.startsWith('application/json')) return response;
-	const body = await response.arrayBuffer();
-	if (body.byteLength < 1024) return new Response(body, response);
-	const headers = new Headers(response.headers);
-	headers.set('Content-Encoding', 'gzip');
-	headers.set('Vary', 'Accept-Encoding');
-	headers.delete('Content-Length');
-	return new Response(Bun.gzipSync(body), { status: response.status, headers });
-}
-
-const ROOM_ROUTE = /^\/api\/rooms\/([^/]+)(?:\/(join|leave|abandon|ready|settings|start|remove|actions|events))?$/;
-
-function routeRequest({ service, uiBuildPath }: AppOptions) {
-	/**
-	 * The player behind the request's bearer token. No `Authorization` header is an anonymous caller; a header that
-	 * does not name a live session is refused rather than treated as anonymous, so a client learns its token is gone.
-	 */
-	const authenticate = (request: Request): PlayerId | null => {
-		if (!request.headers.has('Authorization')) return null;
-		const token = parseBearerToken(request);
-		const playerId = token ? service.resolveSession(hashSessionToken(token)) : null;
-		if (!playerId) throw new RoomError('Your session is not valid. Join the room again.', 401);
-		return playerId;
-	};
-	const requireAuth = (request: Request): PlayerId => {
-		const playerId = authenticate(request);
-		if (!playerId) throw new RoomError('Sign in with your session token.', 401);
-		return playerId;
-	};
-
+/**
+ * The server holds no game: a table lives in its players' browsers, which meet through the signaling Worker. This
+ * answers the status check and serves the built UI for `bun run start`.
+ */
+export function createRequestHandler({ uiBuildPath }: AppOptions) {
 	return async (request: Request): Promise<Response> => {
 		const url = new URL(request.url);
 		try {
 			if (request.method === 'GET' && url.pathname === '/api/status') {
-				return json({ ok: true, now: new Date().toISOString() });
+				return Response.json({ ok: true, now: new Date().toISOString() });
 			}
-
-			if (request.method === 'GET' && url.pathname === '/api/rooms/current') {
-				const playerId = authenticate(request);
-				const room = playerId ? service.getCurrentRoom(playerId) : null;
-				return json({ ok: true, room: room && playerId ? projectRoomSnapshot(room, playerId) : null });
-			}
-
-			if (request.method === 'POST' && url.pathname === '/api/rooms') {
-				const playerId = authenticate(request);
-				const body = await readBody(request, CreateRoomRequestSchema);
-				const { room, credentials } = service.createRoom(playerId, body);
-				const viewerId = credentials?.playerId ?? playerId!;
-				return json(
-					{ ok: true, room: projectRoomSnapshot(room, viewerId), ...(credentials ? { credentials } : {}) },
-					201,
-				);
-			}
-
-			const match = url.pathname.match(ROOM_ROUTE);
-			if (match) {
-				const code = decodeURIComponent(match[1]!);
-				const command = match[2];
-
-				if (request.method === 'POST' && command === 'join') {
-					const playerId = authenticate(request);
-					const body = await readBody(request, JoinRoomRequestSchema);
-					const { room, credentials } = service.joinRoom(playerId, code, body);
-					const viewerId = credentials?.playerId ?? playerId!;
-					return json({ ok: true, room: projectRoomSnapshot(room, viewerId), ...(credentials ? { credentials } : {}) });
-				}
-
-				const playerId = requireAuth(request);
-				if (request.method === 'GET' && !command) {
-					return json({ ok: true, room: projectRoomSnapshot(service.getRoom(playerId, code), playerId) });
-				}
-				if (request.method === 'GET' && command === 'events') {
-					const room = service.getRoom(playerId, code);
-					const gzip = acceptsGzip(request);
-					return new Response(service.streams.create(room, playerId, request.signal, gzip), {
-						headers: {
-							'Cache-Control': 'no-cache, no-transform',
-							Connection: 'keep-alive',
-							'Content-Type': 'text/event-stream',
-							...(gzip ? { 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' } : {}),
-						},
-					});
-				}
-				if (request.method === 'POST') {
-					switch (command) {
-						case 'leave': {
-							const room = service.leaveRoom(playerId, code);
-							return json({ ok: true, room: room ? projectRoomSnapshot(room, playerId) : null });
-						}
-						case 'abandon':
-							return json({ ok: true, room: projectRoomSnapshot(service.abandonRoom(playerId, code), playerId) });
-						case 'ready': {
-							const body = await readBody(request, SetReadyRequestSchema);
-							return json({ ok: true, room: projectRoomSnapshot(service.setReady(playerId, code, body), playerId) });
-						}
-						case 'settings': {
-							const body = await readBody(request, UpdateRoomSettingsRequestSchema);
-							return json({
-								ok: true,
-								room: projectRoomSnapshot(service.updateSettings(playerId, code, body), playerId),
-							});
-						}
-						case 'remove': {
-							const body = await readBody(request, RemovePlayerRequestSchema);
-							return json({
-								ok: true,
-								room: projectRoomSnapshot(service.removePlayer(playerId, code, body), playerId),
-							});
-						}
-						case 'start':
-							return json({ ok: true, room: projectRoomSnapshot(service.startRoom(playerId, code), playerId) });
-						case 'actions': {
-							const body = await readBody(request, SubmitGameActionRequestSchema);
-							const room = service.submitGameAction(playerId, code, body);
-							return json({ ok: true, room: projectRoomSnapshot(room, playerId), acceptedActionId: body.actionId });
-						}
-					}
-				}
-			}
-
-			if (url.pathname.startsWith('/api/')) return json({ ok: false, error: 'Not found' }, 404);
+			if (url.pathname.startsWith('/api/')) return Response.json({ ok: false, error: 'Not found' }, { status: 404 });
 			if (!uiBuildPath) return new Response('UI build not found.', { status: 404 });
 			return await staticFile(uiBuildPath, url.pathname, request);
 		} catch (error) {
-			if (error instanceof RoomError) return json({ ok: false, error: error.message }, error.status);
-			if (error instanceof URIError) return json({ ok: false, error: 'Not found' }, 404);
+			if (error instanceof URIError) return Response.json({ ok: false, error: 'Not found' }, { status: 404 });
 			console.error(error);
-			return json({ ok: false, error: 'Internal server error.' }, 500);
+			return Response.json({ ok: false, error: 'Internal server error.' }, { status: 500 });
 		}
 	};
 }
 
-async function readBody<T>(request: Request, schema: RequestSchema<T>): Promise<T> {
-	const raw: unknown = await request.json().catch(() => undefined);
-	const parsed = parseRequest(schema, raw);
-	if (!parsed.ok) throw new RoomError(parsed.error, 400);
-	return parsed.value;
-}
-
-function json(body: unknown, status = 200): Response {
-	return Response.json(body, { status });
+function acceptsGzip(request: Request): boolean {
+	return request.headers.get('Accept-Encoding')?.includes('gzip') ?? false;
 }
 
 async function staticFile(uiBuildPath: URL, pathname: string, request: Request): Promise<Response> {

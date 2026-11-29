@@ -14,7 +14,7 @@
 
 ## 1. Product Vision & Audience
 
-- **Friends around one table, or one player against patient rivals.** Private rooms with a six-character code and solo games against deterministic bots. No accounts, public lobbies or matchmaking; the craft budget goes into the table itself.
+- **Friends around one table, or one player against patient rivals.** Private rooms with a four-letter code and solo games against deterministic bots. No accounts, public lobbies or matchmaking; the craft budget goes into the table itself.
 - **The whole table at a glance.** Desktop and tablets, landscape and portrait, from 768px wide: board, tickets, hand, market and every player's plaque fit one screen without page scrolling. Phones are out of scope for the game table; the entry pages (home, setup, lobby, room) stay readable at phone width without sideways scrolling.
 - **Faithful to the box, native to the screen.** Every map keeps its printed rules, cities and routes. The screen adds what cardboard cannot: legal routes lighting up for a hovered card, ticket paths traced on the board, a logbook of every move, exact payments.
 - **One crafted default.** One light linen table, one pace control for rival moves, the system's reduced-motion preference respected. No theme or layout toggles.
@@ -91,7 +91,7 @@ All concrete values live in [apps/ui/src/routes/theme.css](apps/ui/src/routes/th
 
 ## 6. Motion
 
-- **Cue-driven choreography.** `@repo/game` advances synchronously and emits ordered `AnimationCue[]` (`packages/game/src/timeline.ts`); the server projects them per viewer and streams them with each patch. `apps/ui/src/lib/game/animation-controller.svelte.ts` plays them: it masks what is still in flight before the new view renders, then sequences flights, market deals and arrivals. It never infers animations from state diffs or history length, and a reset, navigation or reload cancels every pending step through a token.
+- **Cue-driven choreography.** `@repo/game` advances synchronously and emits ordered `AnimationCue[]` (`packages/game/src/timeline.ts`); the browser that hosts the table sends them just ahead of the room they animate, and each browser keeps the ones its player may see. `apps/ui/src/lib/game/animation-controller.svelte.ts` plays them: it masks what is still in flight before the new view renders, then sequences flights, market deals and arrivals. It never infers animations from state diffs or history length, and a reset, navigation or reload cancels every pending step through a token.
 - **Paper weight.** Cards and tickets slide with a slight lift and settle; seals stamp; trays deal. Routine moves stay brisk; completing a ticket earns a deliberate pause.
 - **Rivals wait for the table.** Solo bots move only once the table is idle, at the chosen pace.
 - **Reduced motion means no movement**, not slower movement: state changes land instantly.
@@ -101,7 +101,7 @@ All concrete values live in [apps/ui/src/routes/theme.css](apps/ui/src/routes/th
 ## 7. State Architecture
 
 1. **Authoritative game state:** `@repo/game` `GameState`, never sent to a client. Players see `PlayerView` and their projected cues only.
-2. **Room and session state:** `@repo/server` rooms, seats and sessions. The browser keeps `{ playerId, sessionToken }` apart from its profile, sends the token only as `Authorization: Bearer`, and follows a room through a Fetch-SSE `StateMirror` (`apps/ui/src/lib/session/`).
+2. **Room and session state:** the room (`packages/shared/src/room.ts`) lives in its players' browsers, with no server: one hosts it, the rest mirror it, and another carries on when the host leaves (`apps/ui/src/lib/session/`). A browser keeps its player id, its one seat and the room as it last held it.
 3. **Ephemeral UI state:** hover, pins, open panels and animation masks live in components and the animation controller; nothing of it is saved or sent.
 
 Browser storage goes through `apps/ui/src/lib/session/storage.ts`, which falls back to memory when storage is refused and namespaces every key by `?DEBUG_ID=`, which navigation preserves.

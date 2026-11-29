@@ -8,7 +8,7 @@ Updated 2026-11-28.
 - Desktop and tablet table, minimum width 768px, including portrait tablets: physical tabletop, overlapping tickets, card fan, fitted market, compact action ticket. Entry pages also fit phone width. The design language is `DESIGN.md`; tokens live in `apps/ui/src/routes/theme.css`.
 - `@repo/game` (`packages/game`): an immer-only Effect Stack rules engine. `reject()` is the single legality oracle, `optionsFor()` enumerates legal commands, `violations()` audits card, piece and share conservation, `viewFor()` builds the typed `PlayerView`, `buildAnimationCues()`/`projectCuesForViewer()` the animation stream, `parseSave()` checks a stored game completely, and `GameRecording`/`replayRecording()` replay a game exactly. Maps and mechanics plug in through registries and hooks.
 - `@repo/shared`: wire contracts (`RoomSnapshot` with the viewer's `PlayerView`, `SessionCredentials`, stream events), `StateFeed`/`StateMirror` patch sync and Zod request schemas.
-- `@repo/server`: authoritative Bun server with SQLite (WAL) sessions, rooms, members and accepted actions. Public `playerId`s are separate from secret bearer session tokens (stored hashed). Streams are Fetch-SSE with per-viewer structural patches, projected cues, gzip and heartbeats. Custom seeds need `ENABLE_DEBUG_SEEDS`.
+- Multiplayer is peer to peer over `@stefan.inc/game-networking`: a table lives in its players' browsers, one of which hosts it and applies every command with `applyRoomCommand` (`@repo/shared/room`), and `apps/signal` is the Cloudflare Worker that introduces them. `@repo/server` only answers a status check and serves the built UI.
 - `@repo/ui`: SvelteKit SPA rendering only `PlayerView` in solo and multiplayer. `GameScreen` is a shell over `TicketRail`, `GameBoard`, `HandFan`, `MarketTray`, `RoutePayment`, `FinalStandings` and `TravelJournal`; a cue-driven animation controller plays flights, market deals, claims and celebrations. `lib/session/` holds storage (with `DEBUG_ID` namespacing and memory fallback), the bearer room client, the Fetch-SSE mirror stream, the move outbox and solo saves.
 - `@repo/playtest`: in-process playtest lab, CLI daemon and `./scripts/play-game.ts`.
 - Maps are `GameMap` objects built from `rules/map-<id>/map.json` plus tickets and rule overrides (`packages/game/src/maps`). New maps follow `.claude/skills/add-map/SKILL.md`; `bun run maps:check`, `maps:layout`, `rules:validate` and `shot` are the verification tools.
@@ -82,8 +82,8 @@ Each requested point is recorded in its own commit.
 ## Rewrite (2026-11-28)
 
 - [x] `@repo/game` replaces the legacy `packages/shared` engine (deleted with its maps, mechanics and room projection). Save version 6; earlier solo saves are not migrated and start a new game.
-- [x] Separate public player ids from secret session credentials; bearer tokens are hashed server-side and never appear in URLs, snapshots or events.
-- [x] Host-chosen seeds are a debug capability (`ENABLE_DEBUG_SEEDS` on the server, `?debug=1` or `?DEBUG_ID=` in the room form); default seeds are random and never leave the server.
+- [x] A player is the id its browser keeps, which is also its id on the network. Players are trusted: there are no credentials.
+- [x] Host-chosen seeds are a debug capability (the browser hosting the table must be a `?debug=1` or `?DEBUG_ID=` tab); default seeds are random and no snapshot shows one.
 - [x] `parseSave()` validates complete persisted game structure, mechanic state and conservation before any save or room loads.
 - [x] `PlayerView` replaces placeholder redaction everywhere (server, solo, UI, playtest).
 - [x] The payment chooser defaults to the least-wild payment per color and lets the player spend extra locomotives through a stepper (or by pinning the locomotive card).

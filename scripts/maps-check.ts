@@ -22,7 +22,7 @@ import {
 	type GameRecording,
 	type GameState,
 } from '@repo/game';
-import { projectRoomSnapshot, type InternalRoomState } from '../apps/server/src/projection';
+import { projectRoomSnapshot, type Room } from '@repo/shared/room';
 import { boardArt } from '../apps/ui/src/lib/maps';
 import { atlasPlace } from '../apps/ui/src/lib/maps/atlas';
 import { boardLayout } from '../apps/ui/src/lib/game/board/layout';
@@ -90,10 +90,10 @@ function play(mapId: string, players: number, seed: string): Played {
 	return done('game did not finish in 4000 commands');
 }
 
-function room(game: GameState): InternalRoomState {
+function room(game: GameState): Room {
 	return {
-		version: 2,
-		code: 'CHECKS',
+		version: 3,
+		code: 'CHEX',
 		revision: 1,
 		phase: 'finished',
 		hostId: game.players[0]!.id,
@@ -108,6 +108,7 @@ function room(game: GameState): InternalRoomState {
 		settings: { mapId: game.mapId, maxPlayers: game.players.length as 2 | 3 | 4 | 5, customSeed: false },
 		seed: game.seed,
 		game,
+		accepted: [],
 		createdAt: '',
 		updatedAt: '',
 		finishedAt: null,
