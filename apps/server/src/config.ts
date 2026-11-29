@@ -11,14 +11,15 @@ export interface ServerConfig {
 }
 
 /** Read once at startup; `@repo/shared/env` throws on import when a required variable is missing. */
-export function loadConfig(source: NodeJS.ProcessEnv = process.env): ServerConfig {
+export function loadConfig(source?: NodeJS.ProcessEnv): ServerConfig {
 	const databasePath =
-		source.ROOM_DATABASE_PATH || fileURLToPath(new URL('../.cache/ticket-to-ride.sqlite', import.meta.url));
-	const flag = source.ENABLE_DEBUG_SEEDS;
+		(source ? source.ROOM_DATABASE_PATH : env.ROOM_DATABASE_PATH) ||
+		fileURLToPath(new URL('../.cache/ticket-to-ride.sqlite', import.meta.url));
+	const flag = source ? source.ENABLE_DEBUG_SEEDS : env.ENABLE_DEBUG_SEEDS;
 	if (flag !== undefined && flag !== '' && flag !== '0' && flag !== '1') {
 		throw new Error(`ENABLE_DEBUG_SEEDS must be 0 or 1, not ${JSON.stringify(flag)}.`);
 	}
-	const development = source.NODE_ENV !== 'production';
+	const development = (source ?? process.env).NODE_ENV !== 'production';
 	return {
 		port: env.PORT,
 		databasePath,
