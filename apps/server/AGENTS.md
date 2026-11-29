@@ -8,4 +8,3 @@
 - `src/projection.ts`: `InternalRoomState` is what is stored; `projectRoomSnapshot(room, viewerId)` is the only way a room reaches a client, and its game is `viewFor(game, viewerId)`.
 - `src/room-store.ts`: SQLite in WAL mode with `sessions`, `rooms`, `room_members` and `accepted_game_actions`. A room is saved with its game as `toSave()`, and every read checks the room and passes the game through `parseSave()`, so a corrupt row throws instead of reaching a player.
 - `src/room-streams.ts`: Fetch-SSE (`text/event-stream` over a plain fetch, so the bearer header works). Each connection keeps a `StateFeed<RoomSnapshot>`: an `event: snapshot` on connect, then `event: patch` with `projectCuesForViewer` cues per change, over a sync-flushed gzip stream per connection, with 25 s heartbeats and eviction after 8 queued events.
-- `src/room-projection.ts` is the legacy projection still used by `scripts/maps-check.ts`; nothing in the server uses it.
