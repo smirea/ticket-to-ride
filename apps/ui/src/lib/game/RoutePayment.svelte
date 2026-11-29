@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount, tick, type Snippet } from 'svelte';
+	import { onMount, tick, untrack, type Snippet } from 'svelte';
 	import { scale } from 'svelte/transition';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
 	import MinusIcon from 'phosphor-svelte/lib/MinusIcon';
@@ -58,8 +58,12 @@
 		),
 	);
 	let extra = $state(0);
+	let initializedRouteId: string | undefined;
 	$effect.pre(() => {
-		if (startWithExtra && extra === 0 && mostExtra > 0) extra = 1;
+		if (routeId !== initializedRouteId) {
+			initializedRouteId = routeId;
+			extra = untrack(() => (startWithExtra && mostExtra > 0 ? 1 : 0));
+		}
 	});
 	const chosenExtra = $derived(Math.min(extra, mostExtra));
 	// The least-wild payment of each color, plus the locomotives the player chose to spend on top.
