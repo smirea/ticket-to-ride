@@ -1,34 +1,41 @@
 import { isDeepStrictEqual } from 'node:util';
 import {
 	DEFAULT_MAP_ID,
-	PLAYER_COLORS,
-	applyGameAction,
 	createGame,
 	findGameMap,
-	parseGameAction,
-	type CreateGameOptions,
-	type CreateRoomRequest,
-	type GameAction,
-	type JoinRoomRequest,
-	type RemovePlayerRequest,
-	type RoomPlayer,
-	type RoomSettings,
-	type RoomState,
-	type SetReadyRequest,
-	type SubmitGameActionRequest,
-	type UpdateRoomSettingsRequest,
-} from '@repo/shared';
-import { RoomStore } from './room-store';
-import { RoomStreams } from './room-streams';
+	gameEngine,
+	phaseOf,
+	validateCommand,
+	type Command,
+	type PlayerId,
+} from '@repo/game';
+import type {
+	CreateRoomRequest,
+	JoinRoomRequest,
+	PublicRoomSettings,
+	RemovePlayerRequest,
+	RoomCode,
+	RoomPlayer,
+	RoomPlayerProfile,
+	RoomSettingsInput,
+	SessionCredentials,
+	SetReadyRequest,
+	SubmitGameActionRequest,
+	UpdateRoomSettingsRequest,
+} from '@repo/shared/protocol';
+import { mintSession } from './auth';
+import type { InternalRoomState } from './projection';
+import type { NewSession, RoomStore } from './room-store';
+import type { RoomStreams } from './room-streams';
 
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const CLIENT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
-const ACTION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const ROOM_CODE_PATTERN = /^[A-Z2-9]{6}$/;
 
 export interface RoomServiceOptions {
+	enableDebugSeeds: boolean;
 	now?: () => Date;
 	createCode?: () => string;
+	createSeed?: () => string;
 }
 
 export class RoomError extends Error {
@@ -40,110 +47,106 @@ export class RoomError extends Error {
 	}
 }
 
+/** The room as the caller now sees it, and the credentials minted for a caller that came without a session. */
+export interface SeatResult {
+	room: InternalRoomState;
+	credentials?: SessionCredentials;
+}
+
 export class RoomService {
+	private readonly enableDebugSeeds: boolean;
 	private readonly now: () => Date;
 	private readonly createCode: () => string;
+	private readonly createSeed: () => string;
 
 	constructor(
 		readonly store: RoomStore,
 		readonly streams: RoomStreams,
-		options: RoomServiceOptions = {},
+		options: RoomServiceOptions,
 	) {
+		this.enableDebugSeeds = options.enableDebugSeeds;
 		this.now = options.now ?? (() => new Date());
 		this.createCode = options.createCode ?? randomRoomCode;
+		this.createSeed = options.createSeed ?? (() => crypto.randomUUID());
 	}
 
-	createRoom(clientId: string, request: CreateRoomRequest): RoomState {
-		validateClientId(clientId);
-		validateProfile(request);
-		if (this.store.getCurrentRoom(clientId)) throw new RoomError('Leave your current room first.', 409);
-
-		let code = '';
-		for (let attempt = 0; attempt < 20; attempt += 1) {
-			const candidate = this.createCode().toUpperCase();
-			if (!ROOM_CODE_PATTERN.test(candidate)) throw new Error('Room code generator returned an invalid code.');
-			if (!this.store.getRoom(candidate)) {
-				code = candidate;
-				break;
-			}
+	createRoom(existingPlayerId: PlayerId | null, request: CreateRoomRequest): SeatResult {
+		if (existingPlayerId && this.store.getCurrentRoom(existingPlayerId)) {
+			throw new RoomError('Leave your current room first.', 409);
 		}
-		if (!code) throw new RoomError('Could not allocate a room code.', 503);
-
-		const settings = validateSettings({
-			mapId: request.settings?.mapId ?? DEFAULT_MAP_ID,
-			maxPlayers: request.settings?.maxPlayers ?? 5,
-			seed: request.settings?.seed ?? crypto.randomUUID(),
-		});
+		const { settings, seed } = this.resolveSettings(request.settings ?? {}, null);
+		const code = this.allocateCode();
 		const timestamp = this.timestamp();
-		const room: RoomState = {
-			version: 1,
+		const { playerId, session, credentials } = this.identify(existingPlayerId, timestamp);
+		const room: InternalRoomState = {
+			version: 2,
 			code,
 			revision: 1,
 			phase: 'lobby',
-			hostId: clientId,
-			players: [createPlayer(clientId, request, timestamp)],
+			hostId: playerId,
+			players: [seat(playerId, request, timestamp)],
 			settings,
+			seed,
 			game: null,
 			createdAt: timestamp,
 			updatedAt: timestamp,
 			finishedAt: null,
 			finishedReason: null,
 		};
-		this.store.createRoom(room);
-		this.streams.publish(room);
-		return room;
+		this.store.createRoom(room, { session });
+		return { room, ...(credentials ? { credentials } : {}) };
 	}
 
-	joinRoom(clientId: string, code: string, request: JoinRoomRequest): RoomState {
-		validateClientId(clientId);
-		validateProfile(request);
+	joinRoom(existingPlayerId: PlayerId | null, code: string, request: JoinRoomRequest): SeatResult {
 		const room = this.requireRoom(code);
-		const currentRoom = this.store.getCurrentRoom(clientId);
-		if (currentRoom?.code === room.code) return currentRoom;
-		if (currentRoom) throw new RoomError('Leave your current room first.', 409);
+		if (existingPlayerId) {
+			const current = this.store.getCurrentRoom(existingPlayerId);
+			if (current?.code === room.code) return { room: current };
+			if (current) throw new RoomError('Leave your current room first.', 409);
+		}
 		if (room.phase !== 'lobby') throw new RoomError('This game has already started.', 409);
-		const activePlayers = activeRoomPlayers(room);
-		if (activePlayers.length >= room.settings.maxPlayers) throw new RoomError('This room is full.', 409);
-		if (activePlayers.some(player => player.color === request.color)) {
+		const active = activePlayers(room);
+		if (active.length >= room.settings.maxPlayers) throw new RoomError('This room is full.', 409);
+		if (active.some(player => player.color === request.color)) {
 			throw new RoomError('That player color is already in use.', 409);
 		}
-
-		room.players.push(createPlayer(clientId, request, this.timestamp()));
-		this.persist(room);
-		return room;
+		const timestamp = this.timestamp();
+		const { playerId, session, credentials } = this.identify(existingPlayerId, timestamp);
+		room.players.push(seat(playerId, request, timestamp));
+		this.persist(room, { session });
+		return { room, ...(credentials ? { credentials } : {}) };
 	}
 
-	leaveRoom(clientId: string, code: string): RoomState | null {
-		validateClientId(clientId);
-		const room = this.store.getRoom(code.toUpperCase());
+	leaveRoom(playerId: PlayerId, code: string): InternalRoomState | null {
+		const room = this.findRoom(code);
 		// A retried leave whose first response was lost finds the player already gone.
-		const player = room?.players.find(item => item.id === clientId);
+		const player = room?.players.find(item => item.id === playerId);
 		if (!room || !player || player.status !== 'active') return null;
 		if (room.phase === 'playing') throw new RoomError('Abandon the active game explicitly.', 409);
 
 		if (room.phase === 'lobby') {
-			room.players = room.players.filter(item => item.id !== clientId);
+			room.players = room.players.filter(item => item.id !== playerId);
 			if (room.players.length === 0) {
 				this.store.deleteRoom(room.code);
 				this.streams.close(room.code, room.revision + 1);
 				return null;
 			}
-			if (room.hostId === clientId) room.hostId = room.players[0]!.id;
+			if (room.hostId === playerId) room.hostId = room.players[0]!.id;
 		} else {
 			player.status = 'left';
 			player.ready = false;
 		}
-		this.streams.disconnect(room.code, clientId);
+		this.streams.disconnect(room.code, playerId);
 		this.persist(room);
 		return room;
 	}
 
-	removePlayer(clientId: string, code: string, request: RemovePlayerRequest): RoomState {
-		validateClientId(clientId);
+	removePlayer(playerId: PlayerId, code: string, request: RemovePlayerRequest): InternalRoomState {
 		const room = this.requireRoom(code);
-		if (room.hostId !== clientId) throw new RoomError('Only the room host can remove players.', 403);
+		requireActivePlayer(room, playerId);
+		if (room.hostId !== playerId) throw new RoomError('Only the room host can remove players.', 403);
 		if (room.phase !== 'lobby') throw new RoomError('Players can only be removed before the game starts.', 409);
-		if (request.playerId === clientId) throw new RoomError('Leave the room instead.', 400);
+		if (request.playerId === playerId) throw new RoomError('Leave the room instead.', 400);
 		if (!room.players.some(player => player.id === request.playerId)) return room;
 		room.players = room.players.filter(player => player.id !== request.playerId);
 		this.streams.disconnect(room.code, request.playerId);
@@ -151,10 +154,9 @@ export class RoomService {
 		return room;
 	}
 
-	abandonRoom(clientId: string, code: string): RoomState {
-		validateClientId(clientId);
+	abandonRoom(playerId: PlayerId, code: string): InternalRoomState {
 		const room = this.requireRoom(code);
-		const player = requireActivePlayer(room, clientId);
+		const player = requireActivePlayer(room, playerId);
 		if (room.phase !== 'playing') throw new RoomError('Only an active game can be abandoned.', 409);
 		player.status = 'abandoned';
 		player.ready = false;
@@ -165,141 +167,164 @@ export class RoomService {
 		return room;
 	}
 
-	setReady(clientId: string, code: string, request: SetReadyRequest): RoomState {
-		validateClientId(clientId);
-		if (typeof request.ready !== 'boolean') throw new RoomError('ready must be a boolean.', 400);
+	setReady(playerId: PlayerId, code: string, request: SetReadyRequest): InternalRoomState {
 		const room = this.requireRoom(code);
+		const player = requireActivePlayer(room, playerId);
 		if (room.phase !== 'lobby') throw new RoomError('Readiness only applies in the lobby.', 409);
-		const player = requireActivePlayer(room, clientId);
 		if (player.ready === request.ready) return room;
 		player.ready = request.ready;
 		this.persist(room);
 		return room;
 	}
 
-	updateSettings(clientId: string, code: string, request: UpdateRoomSettingsRequest): RoomState {
-		validateClientId(clientId);
+	updateSettings(playerId: PlayerId, code: string, request: UpdateRoomSettingsRequest): InternalRoomState {
 		const room = this.requireRoom(code);
+		requireActivePlayer(room, playerId);
+		if (room.hostId !== playerId) throw new RoomError('Only the room host can change settings.', 403);
 		if (room.phase !== 'lobby') throw new RoomError('Settings cannot change after the game starts.', 409);
-		if (room.hostId !== clientId) throw new RoomError('Only the room host can change settings.', 403);
-		const settings = validateSettings({
-			mapId: request.mapId ?? room.settings.mapId,
-			maxPlayers: request.maxPlayers ?? room.settings.maxPlayers,
-			seed: request.seed ?? room.settings.seed,
-		});
-		if (settings.maxPlayers < activeRoomPlayers(room).length) {
+		const { settings, seed } = this.resolveSettings(request, room);
+		if (settings.maxPlayers < activePlayers(room).length) {
 			throw new RoomError('maxPlayers cannot be smaller than the current player count.', 400);
 		}
-		if (isDeepStrictEqual(settings, room.settings)) return room;
+		if (isDeepStrictEqual(settings, room.settings) && seed === room.seed) return room;
 		room.settings = settings;
-		clearReadiness(room);
+		room.seed = seed;
+		for (const player of room.players) player.ready = false;
 		this.persist(room);
 		return room;
 	}
 
-	startRoom(clientId: string, code: string): RoomState {
-		validateClientId(clientId);
+	startRoom(playerId: PlayerId, code: string): InternalRoomState {
 		const room = this.requireRoom(code);
-		if (room.hostId !== clientId) throw new RoomError('Only the room host can start the game.', 403);
+		requireActivePlayer(room, playerId);
+		if (room.hostId !== playerId) throw new RoomError('Only the room host can start the game.', 403);
 		if (room.phase === 'playing') return room;
 		if (room.phase !== 'lobby') throw new RoomError('This room has already finished.', 409);
-		const players = activeRoomPlayers(room);
+		const players = activePlayers(room);
 		if (players.length < 2) throw new RoomError('At least two players are required.', 409);
 		if (players.some(player => !player.ready)) throw new RoomError('Every player must be ready.', 409);
 		const map = findGameMap(room.settings.mapId)!;
 		if (!map.players.includes(players.length)) {
 			throw new RoomError(`${map.name} is played with ${map.players.join(', ')} players.`, 409);
 		}
-
-		const gameOptions: CreateGameOptions & {
-			players: Array<Pick<RoomPlayer, 'id' | 'name' | 'color'> & { isBot: boolean }>;
-		} = {
-			mapId: room.settings.mapId,
-			seed: room.settings.seed,
-			players: players.map(player => ({
-				id: player.id,
-				name: player.name,
-				color: player.color,
-				isBot: false,
-			})),
-		};
-		room.game = createGame(gameOptions);
+		room.game = createGame({
+			mapId: map.id,
+			seed: room.seed,
+			players: players.map(player => ({ id: player.id, name: player.name, color: player.color, isBot: false })),
+		});
 		room.phase = 'playing';
 		this.persist(room);
 		return room;
 	}
 
-	submitGameAction(clientId: string, code: string, request: SubmitGameActionRequest): RoomState {
-		validateClientId(clientId);
-		if (typeof request.actionId !== 'string' || !ACTION_ID_PATTERN.test(request.actionId)) {
-			throw new RoomError('actionId is invalid.', 400);
-		}
-		if (!Number.isSafeInteger(request.expectedRevision) || request.expectedRevision < 1) {
-			throw new RoomError('expectedRevision is invalid.', 400);
-		}
+	submitGameAction(playerId: PlayerId, code: string, request: SubmitGameActionRequest): InternalRoomState {
 		const room = this.requireRoom(code);
-		const action = parseAction(room.settings.mapId, request.action);
+		requirePlayer(room, playerId);
+		let cmd: Command;
+		try {
+			cmd = validateCommand(room.settings.mapId, playerId, request.action);
+		} catch (error) {
+			throw new RoomError(`action is invalid: ${(error as Error).message}`, 400);
+		}
 		const duplicate = this.store.getAcceptedAction(room.code, request.actionId);
 		if (duplicate) {
-			if (duplicate.playerId !== clientId || !isDeepStrictEqual(duplicate.action, action)) {
+			if (duplicate.playerId !== playerId || !isDeepStrictEqual(duplicate.action, cmd)) {
 				throw new RoomError('actionId was already used for another move.', 409);
 			}
 			return room;
 		}
-		// Opening picks only touch the actor's own offer, so a pick made against an older revision is still valid.
-		const openingPick = action.type === 'keep-opening-tickets';
-		if (!openingPick && request.expectedRevision !== room.revision)
-			throw new RoomError('The table changed. Choose your move again.', 409);
 		if (room.phase !== 'playing' || !room.game) throw new RoomError('The room is not in an active game.', 409);
-		requireActivePlayer(room, clientId);
-		if (action.type === 'keep-opening-tickets') {
-			if (action.playerId !== clientId) throw new RoomError('You can only choose your own tickets.', 403);
-		} else if (room.game.players[room.game.currentPlayerIndex]?.id !== clientId) {
-			throw new RoomError('It is not your turn.', 409);
+		requireActivePlayer(room, playerId);
+		// Opening picks only touch the picker's own offer, so one chosen against an older revision is still valid.
+		if (cmd.type !== 'keep-opening-tickets' && request.expectedRevision !== room.revision) {
+			throw new RoomError('The table changed. Choose your move again.', 409);
 		}
 
-		const result = applyGameAction(room.game, action);
+		const result = gameEngine.step(room.game, cmd);
 		if (!result.ok) throw new RoomError(result.error, 422);
 		room.game = result.state;
-		if (room.game.phase.type === 'game-over') {
+		const acceptedAt = this.timestamp();
+		if (phaseOf(result.state).type === 'game-over') {
 			room.phase = 'finished';
-			room.finishedAt = this.timestamp();
+			room.finishedAt = acceptedAt;
 			room.finishedReason = 'game-over';
 		}
-		const acceptedAt = this.timestamp();
 		this.bump(room, acceptedAt);
-		this.store.saveRoom(room, { playerId: clientId, actionId: request.actionId, action, acceptedAt });
-		this.streams.publish(room);
+		this.store.saveRoom(room, { action: { playerId, actionId: request.actionId, action: cmd, acceptedAt } });
+		this.streams.publish(room, result.cues);
 		return room;
 	}
 
-	getRoom(clientId: string, code: string): RoomState {
-		validateClientId(clientId);
+	getRoom(playerId: PlayerId, code: string): InternalRoomState {
 		const room = this.requireRoom(code);
-		requireActivePlayer(room, clientId);
+		requireActivePlayer(room, playerId);
 		return room;
 	}
 
-	getCurrentRoom(clientId: string): RoomState | null {
-		validateClientId(clientId);
-		return this.store.getCurrentRoom(clientId);
+	getCurrentRoom(playerId: PlayerId): InternalRoomState | null {
+		return this.store.getCurrentRoom(playerId);
 	}
 
-	private requireRoom(code: string): RoomState {
+	resolveSession(tokenHash: string): PlayerId | null {
+		return this.store.resolveSession(tokenHash);
+	}
+
+	private identify(
+		existingPlayerId: PlayerId | null,
+		createdAt: string,
+	): { playerId: PlayerId; session?: NewSession; credentials?: SessionCredentials } {
+		if (existingPlayerId) return { playerId: existingPlayerId };
+		const { playerId, sessionToken, tokenHash } = mintSession();
+		return { playerId, session: { tokenHash, playerId, createdAt }, credentials: { playerId, sessionToken } };
+	}
+
+	private resolveSettings(
+		input: RoomSettingsInput,
+		room: InternalRoomState | null,
+	): { settings: PublicRoomSettings; seed: string } {
+		if (input.debugSeed !== undefined && !this.enableDebugSeeds) {
+			throw new RoomError('Custom seeds are only available on a debug server.', 403);
+		}
+		const map = findGameMap(input.mapId ?? room?.settings.mapId ?? DEFAULT_MAP_ID);
+		if (!map) throw new RoomError('mapId is not a map.', 400);
+		const seats = Math.max(...map.players);
+		// Without an explicit count, a switch to a smaller map shrinks the table to fit it.
+		const maxPlayers = input.maxPlayers ?? Math.min(room?.settings.maxPlayers ?? 5, seats);
+		if (maxPlayers > seats) throw new RoomError(`${map.name} seats at most ${seats} players.`, 400);
+		const customSeed = input.debugSeed !== undefined || (room?.settings.customSeed ?? false);
+		return {
+			settings: { mapId: map.id, maxPlayers: maxPlayers as PublicRoomSettings['maxPlayers'], customSeed },
+			seed: input.debugSeed ?? room?.seed ?? this.createSeed(),
+		};
+	}
+
+	private allocateCode(): RoomCode {
+		for (let attempt = 0; attempt < 20; attempt += 1) {
+			const candidate = this.createCode().toUpperCase();
+			if (!ROOM_CODE_PATTERN.test(candidate)) throw new Error('Room code generator returned an invalid code.');
+			if (!this.store.getRoom(candidate)) return candidate;
+		}
+		throw new RoomError('Could not allocate a room code.', 503);
+	}
+
+	private findRoom(code: string): InternalRoomState | null {
 		const normalized = code.toUpperCase();
-		if (!ROOM_CODE_PATTERN.test(normalized)) throw new RoomError('Room not found.', 404);
-		const room = this.store.getRoom(normalized);
+		return ROOM_CODE_PATTERN.test(normalized) ? this.store.getRoom(normalized) : null;
+	}
+
+	private requireRoom(code: string): InternalRoomState {
+		const room = this.findRoom(code);
 		if (!room) throw new RoomError('Room not found.', 404);
 		return room;
 	}
 
-	private persist(room: RoomState): void {
+	private persist(room: InternalRoomState, options: { session?: NewSession } = {}): void {
 		this.bump(room);
-		this.store.saveRoom(room);
+		this.store.saveRoom(room, options);
 		this.streams.publish(room);
 	}
 
-	private bump(room: RoomState, timestamp = this.timestamp()): void {
+	private bump(room: InternalRoomState, timestamp = this.timestamp()): void {
 		room.revision += 1;
 		room.updatedAt = timestamp;
 	}
@@ -309,70 +334,24 @@ export class RoomService {
 	}
 }
 
-function validateClientId(clientId: string): void {
-	if (!CLIENT_ID_PATTERN.test(clientId)) throw new RoomError('A valid client identity is required.', 400);
+function seat(playerId: PlayerId, profile: RoomPlayerProfile, joinedAt: string): RoomPlayer {
+	return { id: playerId, name: profile.name.trim(), color: profile.color, ready: false, status: 'active', joinedAt };
 }
 
-function validateProfile(profile: JoinRoomRequest): void {
-	if (typeof profile.name !== 'string' || profile.name.trim().length < 1 || profile.name.trim().length > 32) {
-		throw new RoomError('name must contain 1 to 32 characters.', 400);
-	}
-	if (!PLAYER_COLORS.includes(profile.color)) throw new RoomError('color is invalid.', 400);
-}
-
-function validateSettings(settings: RoomSettings): RoomSettings {
-	const map = typeof settings.mapId === 'string' ? findGameMap(settings.mapId) : undefined;
-	if (!map) throw new RoomError('mapId is invalid.', 400);
-	if (![2, 3, 4, 5].includes(settings.maxPlayers)) throw new RoomError('maxPlayers must be from 2 to 5.', 400);
-	if (settings.maxPlayers > Math.max(...map.players)) {
-		throw new RoomError(`${map.name} seats at most ${Math.max(...map.players)} players.`, 400);
-	}
-	if (typeof settings.seed !== 'string' || settings.seed.trim().length < 1 || settings.seed.length > 80) {
-		throw new RoomError('seed must contain 1 to 80 characters.', 400);
-	}
-	return { mapId: map.id, maxPlayers: settings.maxPlayers, seed: settings.seed.trim() };
-}
-
-// The parsed action is what gets stored, so extra client payload never reaches the history.
-function parseAction(mapId: string, action: unknown): GameAction {
-	try {
-		return parseGameAction(mapId, action);
-	} catch {
-		throw new RoomError('action is invalid.', 400);
-	}
-}
-
-function createPlayer(clientId: string, profile: RoomPlayerProfile, joinedAt: string): RoomPlayer {
-	return {
-		id: clientId,
-		name: profile.name.trim(),
-		color: profile.color,
-		ready: false,
-		status: 'active',
-		joinedAt,
-	};
-}
-
-type RoomPlayerProfile = Pick<RoomPlayer, 'name' | 'color'>;
-
-function requirePlayer(room: RoomState, clientId: string): RoomPlayer {
-	const player = room.players.find(item => item.id === clientId);
+function requirePlayer(room: InternalRoomState, playerId: PlayerId): RoomPlayer {
+	const player = room.players.find(item => item.id === playerId);
 	if (!player) throw new RoomError('You are not a member of this room.', 403);
 	return player;
 }
 
-function requireActivePlayer(room: RoomState, clientId: string): RoomPlayer {
-	const player = requirePlayer(room, clientId);
+function requireActivePlayer(room: InternalRoomState, playerId: PlayerId): RoomPlayer {
+	const player = requirePlayer(room, playerId);
 	if (player.status !== 'active') throw new RoomError('You are no longer active in this room.', 409);
 	return player;
 }
 
-function activeRoomPlayers(room: RoomState): RoomPlayer[] {
+function activePlayers(room: InternalRoomState): RoomPlayer[] {
 	return room.players.filter(player => player.status === 'active');
-}
-
-function clearReadiness(room: RoomState): void {
-	for (const player of room.players) player.ready = false;
 }
 
 function randomRoomCode(): string {

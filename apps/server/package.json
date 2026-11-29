@@ -12,6 +12,7 @@
 		"typecheck": "bun check"
 	},
 	"dependencies": {
+		"@repo/game": "workspace:*",
 		"@repo/shared": "workspace:*"
 	}
 }

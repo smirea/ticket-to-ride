@@ -1,14 +1,17 @@
-import type {
-	CreateRoomRequest,
-	JoinRoomRequest,
-	RemovePlayerRequest,
-	SetReadyRequest,
-	SubmitGameActionRequest,
-	UpdateRoomSettingsRequest,
-} from '@repo/shared';
-import { CLIENT_ID_HEADER } from '@repo/shared';
-import { projectRoomForViewer } from './room-projection';
-import { RoomError, RoomService } from './room-service';
+import type { PlayerId } from '@repo/game';
+import {
+	CreateRoomRequestSchema,
+	JoinRoomRequestSchema,
+	RemovePlayerRequestSchema,
+	SetReadyRequestSchema,
+	SubmitGameActionRequestSchema,
+	UpdateRoomSettingsRequestSchema,
+	parseRequest,
+	type RequestSchema,
+} from '@repo/shared/schemas';
+import { hashSessionToken, parseBearerToken } from './auth';
+import { projectRoomSnapshot } from './projection';
+import { RoomError, type RoomService } from './room-service';
 
 export interface AppOptions {
 	service: RoomService;
@@ -35,7 +38,26 @@ async function compressJson(request: Request, response: Response): Promise<Respo
 	return new Response(Bun.gzipSync(body), { status: response.status, headers });
 }
 
+const ROOM_ROUTE = /^\/api\/rooms\/([^/]+)(?:\/(join|leave|abandon|ready|settings|start|remove|actions|events))?$/;
+
 function routeRequest({ service, uiBuildPath }: AppOptions) {
+	/**
+	 * The player behind the request's bearer token. No `Authorization` header is an anonymous caller; a header that
+	 * does not name a live session is refused rather than treated as anonymous, so a client learns its token is gone.
+	 */
+	const authenticate = (request: Request): PlayerId | null => {
+		if (!request.headers.has('Authorization')) return null;
+		const token = parseBearerToken(request);
+		const playerId = token ? service.resolveSession(hashSessionToken(token)) : null;
+		if (!playerId) throw new RoomError('Your session is not valid. Join the room again.', 401);
+		return playerId;
+	};
+	const requireAuth = (request: Request): PlayerId => {
+		const playerId = authenticate(request);
+		if (!playerId) throw new RoomError('Sign in with your session token.', 401);
+		return playerId;
+	};
+
 	return async (request: Request): Promise<Response> => {
 		const url = new URL(request.url);
 		try {
@@ -44,32 +66,43 @@ function routeRequest({ service, uiBuildPath }: AppOptions) {
 			}
 
 			if (request.method === 'GET' && url.pathname === '/api/rooms/current') {
-				const identity = clientId(request, url);
-				const room = service.getCurrentRoom(identity);
-				return json({ ok: true, room: room ? projectRoomForViewer(room, identity) : null });
+				const playerId = authenticate(request);
+				const room = playerId ? service.getCurrentRoom(playerId) : null;
+				return json({ ok: true, room: room && playerId ? projectRoomSnapshot(room, playerId) : null });
 			}
 
 			if (request.method === 'POST' && url.pathname === '/api/rooms') {
-				const identity = clientId(request, url);
-				const body = (await readJsonObject(request)) as unknown as CreateRoomRequest;
-				return json({ ok: true, room: projectRoomForViewer(service.createRoom(identity, body), identity) }, 201);
+				const playerId = authenticate(request);
+				const body = await readBody(request, CreateRoomRequestSchema);
+				const { room, credentials } = service.createRoom(playerId, body);
+				const viewerId = credentials?.playerId ?? playerId!;
+				return json(
+					{ ok: true, room: projectRoomSnapshot(room, viewerId), ...(credentials ? { credentials } : {}) },
+					201,
+				);
 			}
 
-			const match = url.pathname.match(
-				/^\/api\/rooms\/([^/]+)(?:\/(join|leave|abandon|ready|settings|start|remove|actions|events))?$/,
-			);
+			const match = url.pathname.match(ROOM_ROUTE);
 			if (match) {
 				const code = decodeURIComponent(match[1]!);
 				const command = match[2];
-				const identity = clientId(request, url);
 
+				if (request.method === 'POST' && command === 'join') {
+					const playerId = authenticate(request);
+					const body = await readBody(request, JoinRoomRequestSchema);
+					const { room, credentials } = service.joinRoom(playerId, code, body);
+					const viewerId = credentials?.playerId ?? playerId!;
+					return json({ ok: true, room: projectRoomSnapshot(room, viewerId), ...(credentials ? { credentials } : {}) });
+				}
+
+				const playerId = requireAuth(request);
 				if (request.method === 'GET' && !command) {
-					return json({ ok: true, room: projectRoomForViewer(service.getRoom(identity, code), identity) });
+					return json({ ok: true, room: projectRoomSnapshot(service.getRoom(playerId, code), playerId) });
 				}
 				if (request.method === 'GET' && command === 'events') {
-					const room = service.getRoom(identity, code);
+					const room = service.getRoom(playerId, code);
 					const gzip = acceptsGzip(request);
-					return new Response(service.streams.create(room, identity, request.signal, gzip), {
+					return new Response(service.streams.create(room, playerId, request.signal, gzip), {
 						headers: {
 							'Cache-Control': 'no-cache, no-transform',
 							Connection: 'keep-alive',
@@ -78,36 +111,40 @@ function routeRequest({ service, uiBuildPath }: AppOptions) {
 						},
 					});
 				}
-				if (request.method === 'POST' && command === 'join') {
-					const body = (await readJsonObject(request)) as unknown as JoinRoomRequest;
-					return json({ ok: true, room: projectRoomForViewer(service.joinRoom(identity, code, body), identity) });
-				}
-				if (request.method === 'POST' && command === 'leave') {
-					const room = service.leaveRoom(identity, code);
-					return json({ ok: true, room: room ? projectRoomForViewer(room, identity) : null });
-				}
-				if (request.method === 'POST' && command === 'abandon') {
-					return json({ ok: true, room: projectRoomForViewer(service.abandonRoom(identity, code), identity) });
-				}
-				if (request.method === 'POST' && command === 'ready') {
-					const body = (await readJsonObject(request)) as unknown as SetReadyRequest;
-					return json({ ok: true, room: projectRoomForViewer(service.setReady(identity, code, body), identity) });
-				}
-				if (request.method === 'POST' && command === 'settings') {
-					const body = (await readJsonObject(request)) as unknown as UpdateRoomSettingsRequest;
-					return json({ ok: true, room: projectRoomForViewer(service.updateSettings(identity, code, body), identity) });
-				}
-				if (request.method === 'POST' && command === 'remove') {
-					const body = (await readJsonObject(request)) as unknown as RemovePlayerRequest;
-					return json({ ok: true, room: projectRoomForViewer(service.removePlayer(identity, code, body), identity) });
-				}
-				if (request.method === 'POST' && command === 'start') {
-					return json({ ok: true, room: projectRoomForViewer(service.startRoom(identity, code), identity) });
-				}
-				if (request.method === 'POST' && command === 'actions') {
-					const body = (await readJsonObject(request)) as unknown as SubmitGameActionRequest;
-					const room = service.submitGameAction(identity, code, body);
-					return json({ ok: true, room: projectRoomForViewer(room, identity), acceptedActionId: body.actionId });
+				if (request.method === 'POST') {
+					switch (command) {
+						case 'leave': {
+							const room = service.leaveRoom(playerId, code);
+							return json({ ok: true, room: room ? projectRoomSnapshot(room, playerId) : null });
+						}
+						case 'abandon':
+							return json({ ok: true, room: projectRoomSnapshot(service.abandonRoom(playerId, code), playerId) });
+						case 'ready': {
+							const body = await readBody(request, SetReadyRequestSchema);
+							return json({ ok: true, room: projectRoomSnapshot(service.setReady(playerId, code, body), playerId) });
+						}
+						case 'settings': {
+							const body = await readBody(request, UpdateRoomSettingsRequestSchema);
+							return json({
+								ok: true,
+								room: projectRoomSnapshot(service.updateSettings(playerId, code, body), playerId),
+							});
+						}
+						case 'remove': {
+							const body = await readBody(request, RemovePlayerRequestSchema);
+							return json({
+								ok: true,
+								room: projectRoomSnapshot(service.removePlayer(playerId, code, body), playerId),
+							});
+						}
+						case 'start':
+							return json({ ok: true, room: projectRoomSnapshot(service.startRoom(playerId, code), playerId) });
+						case 'actions': {
+							const body = await readBody(request, SubmitGameActionRequestSchema);
+							const room = service.submitGameAction(playerId, code, body);
+							return json({ ok: true, room: projectRoomSnapshot(room, playerId), acceptedActionId: body.actionId });
+						}
+					}
 				}
 			}
 
@@ -123,17 +160,11 @@ function routeRequest({ service, uiBuildPath }: AppOptions) {
 	};
 }
 
-// EventSource cannot send headers, so only the events stream accepts the identity as a query parameter.
-function clientId(request: Request, url: URL): string {
-	const header = request.headers.get(CLIENT_ID_HEADER);
-	if (header) return header;
-	return url.pathname.endsWith('/events') ? (url.searchParams.get('clientId') ?? '') : '';
-}
-
-async function readJsonObject(request: Request): Promise<Record<string, unknown>> {
-	const body: unknown = await request.json().catch(() => undefined);
-	if (!body || typeof body !== 'object' || Array.isArray(body)) throw new RoomError('Request body is invalid.', 400);
-	return body as Record<string, unknown>;
+async function readBody<T>(request: Request, schema: RequestSchema<T>): Promise<T> {
+	const raw: unknown = await request.json().catch(() => undefined);
+	const parsed = parseRequest(schema, raw);
+	if (!parsed.ok) throw new RoomError(parsed.error, 400);
+	return parsed.value;
 }
 
 function json(body: unknown, status = 200): Response {

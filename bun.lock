@@ -17,6 +17,7 @@
     "apps/server": {
       "name": "@repo/server",
       "dependencies": {
+        "@repo/game": "workspace:*",
         "@repo/shared": "workspace:*",
       },
     },
@@ -48,6 +49,7 @@
     "packages/shared": {
       "name": "@repo/shared",
       "dependencies": {
+        "@repo/game": "workspace:*",
         "zod": "^4.4.3",
       },
     },

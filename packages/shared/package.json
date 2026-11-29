@@ -5,11 +5,15 @@
 	"exports": {
 		".": "./src/index.ts",
 		"./env": "./src/env.ts",
+		"./protocol": "./src/protocol.ts",
+		"./sync": "./src/sync.ts",
+		"./schemas": "./src/schemas.ts",
 		"./package.json": "./package.json",
 		"./map-schema": "./src/map-schema.ts",
 		"./mechanics/*": "./src/mechanics/*.ts"
 	},
 	"dependencies": {
+		"@repo/game": "workspace:*",
 		"zod": "^4.4.3"
 	}
 }

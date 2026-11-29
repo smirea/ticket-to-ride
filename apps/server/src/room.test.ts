@@ -2,30 +2,28 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-	CLIENT_ID_HEADER,
-	applyGameAction,
-	chooseBotAction,
-	createGame,
-	getGameMap,
-	type GameAction,
-	type RoomState,
-} from '@repo/shared';
+import { chooseBotCommand, isGameOver, type Command, type GameState, type StocksView } from '@repo/game';
+import { roomStateMsg, type RoomSnapshot, type RoomStreamEvent, type SessionCredentials } from '@repo/shared/protocol';
+import { StateMirror } from '@repo/shared/sync';
 import { createRequestHandler } from './app';
+import { hashSessionToken } from './auth';
 import { RoomService } from './room-service';
 import { RoomStore } from './room-store';
 import { RoomStreams } from './room-streams';
-import { projectRoomForViewer } from './room-projection';
 
-interface TestContext {
+type Body = { ok: true; room: RoomSnapshot | null; credentials?: SessionCredentials } | { ok: false; error: string };
+
+interface Context {
 	store: RoomStore;
-	request: (
-		method: string,
-		path: string,
-		clientId?: string,
-		body?: unknown,
-		extraHeaders?: Record<string, string>,
-	) => Promise<Response>;
+	// Every response body and stream chunk the clients received, to search for secrets.
+	seen: string[];
+	send: (method: string, path: string, token?: string, body?: unknown) => Promise<Response>;
+}
+
+interface Table {
+	code: string;
+	alice: SessionCredentials;
+	bob: SessionCredentials;
 }
 
 const stores: RoomStore[] = [];
@@ -34,547 +32,566 @@ const databaseFiles: string[] = [];
 afterEach(() => {
 	for (const store of stores.splice(0)) store.close();
 	for (const filename of databaseFiles.splice(0)) {
-		if (existsSync(filename)) unlinkSync(filename);
+		for (const suffix of ['', '-wal', '-shm']) if (existsSync(filename + suffix)) unlinkSync(filename + suffix);
 	}
 });
 
-function setup(filename = ':memory:'): TestContext {
+function setup({ filename = ':memory:', enableDebugSeeds = true } = {}): Context {
 	const store = new RoomStore(filename);
 	stores.push(store);
 	const service = new RoomService(store, new RoomStreams(), {
+		enableDebugSeeds,
 		createCode: () => 'ABC234',
 		now: () => new Date('2026-07-20T12:00:00.000Z'),
 	});
 	const handler = createRequestHandler({ service });
+	const seen: string[] = [];
 	return {
 		store,
-		request: (method, path, clientId, body, extraHeaders) => {
-			const headers = new Headers(extraHeaders);
-			if (clientId) headers.set(CLIENT_ID_HEADER, clientId);
-			if (body !== undefined) headers.set('content-type', 'application/json');
-			const init: RequestInit = { method, headers };
-			if (body !== undefined) {
-				if (path.endsWith('/actions') && typeof body === 'object' && body !== null) {
-					body = { expectedRevision: store.getRoom(path.split('/')[3]!)?.revision, ...body };
-				}
-				init.body = JSON.stringify(body);
+		seen,
+		send: async (method, path, token, body) => {
+			const headers = new Headers();
+			if (token) headers.set('Authorization', `Bearer ${token}`);
+			if (body !== undefined) headers.set('Content-Type', 'application/json');
+			const response = await handler(
+				new Request(`http://test.local${path}`, {
+					method,
+					headers,
+					...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+				}),
+			);
+			if (response.headers.get('Content-Type')?.startsWith('application/json')) {
+				seen.push(await response.clone().text());
 			}
-			return handler(new Request(`http://test.local${path}`, init));
+			return response;
 		},
 	};
 }
 
-function closeStore(store: RoomStore): void {
-	store.close();
-	const index = stores.indexOf(store);
-	if (index >= 0) stores.splice(index, 1);
-}
-
-async function responseRoom(response: Response): Promise<RoomState> {
-	const body = (await response.json()) as { ok: true; room: RoomState } | { ok: false; error: string };
-	if (!body.ok) throw new Error(body.error);
+async function roomOf(response: Response): Promise<RoomSnapshot> {
+	const body = (await response.json()) as Body;
+	if (!body.ok) throw new Error(`${response.status}: ${body.error}`);
+	if (!body.room) throw new Error('Expected a room.');
 	return body.room;
 }
 
-async function createTwoPlayerRoom(context: TestContext): Promise<RoomState> {
-	const created = await context.request('POST', '/api/rooms', 'alice', {
+async function seatOf(response: Response): Promise<{ room: RoomSnapshot; credentials: SessionCredentials }> {
+	const body = (await response.json()) as Body;
+	if (!body.ok || !body.room || !body.credentials) throw new Error(`Expected new credentials, got ${response.status}`);
+	return { room: body.room, credentials: body.credentials };
+}
+
+async function openTable(context: Context, settings: Record<string, unknown> = {}): Promise<Table> {
+	const created = await context.send('POST', '/api/rooms', undefined, {
 		name: 'Alice',
 		color: 'red',
-		settings: { maxPlayers: 2, seed: 'multiplayer-test' },
+		settings: { maxPlayers: 2, debugSeed: 'server-test', ...settings },
 	});
 	expect(created.status).toBe(201);
-	const room = await responseRoom(created);
-	const joined = await context.request('POST', `/api/rooms/${room.code}/join`, 'bob', {
+	const host = await seatOf(created);
+	const joined = await context.send('POST', `/api/rooms/${host.room.code}/join`, undefined, {
 		name: 'Bob',
 		color: 'blue',
 	});
 	expect(joined.status).toBe(200);
-	return responseRoom(joined);
+	const guest = await seatOf(joined);
+	return { code: host.room.code, alice: host.credentials, bob: guest.credentials };
 }
 
-async function startTwoPlayerRoom(context: TestContext): Promise<RoomState> {
-	const room = await createTwoPlayerRoom(context);
-	for (const clientId of ['alice', 'bob']) {
-		const ready = await context.request('POST', `/api/rooms/${room.code}/ready`, clientId, { ready: true });
-		expect(ready.status).toBe(200);
+async function startTable(context: Context, settings: Record<string, unknown> = {}): Promise<Table> {
+	const table = await openTable(context, settings);
+	for (const player of [table.alice, table.bob]) {
+		expect(
+			(await context.send('POST', `/api/rooms/${table.code}/ready`, player.sessionToken, { ready: true })).status,
+		).toBe(200);
 	}
-	const started = await context.request('POST', `/api/rooms/${room.code}/start`, 'alice');
-	expect(started.status).toBe(200);
-	return responseRoom(started);
+	expect((await context.send('POST', `/api/rooms/${table.code}/start`, table.alice.sessionToken)).status).toBe(200);
+	return table;
 }
 
-describe('room HTTP lifecycle', () => {
-	test('readiness survives a join, and any settings change clears readiness for every player', async () => {
+function gameOf(context: Context, code: string): GameState {
+	const game = context.store.getRoom(code)?.game;
+	if (!game) throw new Error('Expected a game.');
+	return game;
+}
+
+function act(
+	context: Context,
+	table: Table,
+	player: SessionCredentials,
+	action: Record<string, unknown>,
+	actionId: string,
+	expectedRevision = context.store.getRoom(table.code)!.revision,
+): Promise<Response> {
+	return context.send('POST', `/api/rooms/${table.code}/actions`, player.sessionToken, {
+		expectedRevision,
+		actionId,
+		action,
+	});
+}
+
+// The move a bot would make for whoever is to act, so a test can play a real game through the HTTP API.
+function nextMove(context: Context, table: Table): { cmd: Command; player: SessionCredentials } {
+	const planning = structuredClone(gameOf(context, table.code));
+	for (const player of planning.players) player.isBot = true;
+	const cmd = chooseBotCommand(planning);
+	if (!cmd) throw new Error('No bot could move.');
+	return { cmd, player: cmd.playerId === table.alice.playerId ? table.alice : table.bob };
+}
+
+async function playMove(context: Context, table: Table, actionId: string): Promise<Command> {
+	const { cmd, player } = nextMove(context, table);
+	const response = await act(context, table, player, cmd, actionId);
+	if (response.status !== 200) throw new Error(`${cmd.type} was refused: ${await response.text()}`);
+	return cmd;
+}
+
+class EventReader {
+	private buffer = '';
+	private readonly decoder = new TextDecoder();
+	private readonly reader: ReadableStreamDefaultReader<Uint8Array>;
+
+	constructor(
+		response: Response,
+		private readonly seen: string[],
+	) {
+		expect(response.status).toBe(200);
+		this.reader = response.body!.getReader();
+	}
+
+	async next(): Promise<RoomStreamEvent | 'ended'> {
+		for (;;) {
+			const end = this.buffer.indexOf('\n\n');
+			if (end >= 0) {
+				const block = this.buffer.slice(0, end);
+				this.buffer = this.buffer.slice(end + 2);
+				const data = block.split('\n').find(line => line.startsWith('data: '));
+				if (data) return JSON.parse(data.slice(6)) as RoomStreamEvent;
+				continue;
+			}
+			const chunk = await this.reader.read();
+			if (chunk.done) return 'ended';
+			const text = this.decoder.decode(chunk.value, { stream: true });
+			this.seen.push(text);
+			this.buffer += text;
+		}
+	}
+
+	cancel(): Promise<void> {
+		return this.reader.cancel();
+	}
+}
+
+describe('sessions', () => {
+	test('only a session token authenticates: a public player id, a bad token or no token is refused with 401', async () => {
 		const context = setup();
-		const created = await context.request('POST', '/api/rooms', 'alice', {
+		const table = await openTable(context);
+		const room = await roomOf(await context.send('GET', `/api/rooms/${table.code}`, table.alice.sessionToken));
+		expect(room.players.map(player => player.id)).toEqual([table.alice.playerId, table.bob.playerId]);
+		expect(room.viewerId).toBe(table.alice.playerId);
+
+		for (const token of [table.bob.playerId, 'not-a-session-token-at-all', undefined]) {
+			for (const [method, path, body] of [
+				['GET', `/api/rooms/${table.code}`],
+				['GET', `/api/rooms/${table.code}/events`],
+				['POST', `/api/rooms/${table.code}/ready`, { ready: true }],
+				['POST', `/api/rooms/${table.code}/actions`, { expectedRevision: 1, actionId: 'a', action: { type: 'pass' } }],
+			] as const) {
+				expect({ token, path, status: (await context.send(method, path, token, body)).status }).toEqual({
+					token,
+					path,
+					status: 401,
+				});
+			}
+		}
+		expect((await context.send('GET', '/api/rooms/current', table.bob.playerId)).status).toBe(401);
+		expect(await (await context.send('GET', '/api/rooms/current')).json()).toEqual({ ok: true, room: null });
+		const current = await roomOf(await context.send('GET', '/api/rooms/current', table.bob.sessionToken));
+		expect([current.code, current.viewerId]).toEqual([table.code, table.bob.playerId]);
+	});
+
+	test('session tokens never appear in snapshots, stream events or the database, which keeps only their hash', async () => {
+		const context = setup();
+		const table = await startTable(context);
+		const stream = new EventReader(
+			await context.send('GET', `/api/rooms/${table.code}/events`, table.bob.sessionToken),
+			context.seen,
+		);
+		await stream.next();
+		await playMove(context, table, 'move-1');
+		await stream.next();
+		await stream.cancel();
+
+		const tables = ['sessions', 'rooms', 'room_members', 'accepted_game_actions'].map(name =>
+			context.store.database.query(`SELECT * FROM ${name}`).all(),
+		);
+		const stored = JSON.stringify(tables);
+		const sent = context.seen
+			.join('\n')
+			.replaceAll(JSON.stringify(table.alice), '')
+			.replaceAll(JSON.stringify(table.bob), '');
+		for (const { sessionToken } of [table.alice, table.bob]) {
+			expect(stored).not.toContain(sessionToken);
+			// The only response that carries a token is the one that minted it.
+			expect(context.seen.filter(text => text.includes(sessionToken))).toHaveLength(1);
+			expect(sent).not.toContain(sessionToken);
+		}
+		expect(context.store.database.query('SELECT token_hash, player_id FROM sessions ORDER BY rowid').all()).toEqual([
+			{ token_hash: hashSessionToken(table.alice.sessionToken), player_id: table.alice.playerId },
+			{ token_hash: hashSessionToken(table.bob.sessionToken), player_id: table.bob.playerId },
+		]);
+	});
+
+	test('a playerId forged into an action is replaced by the authenticated player', async () => {
+		const context = setup();
+		const table = await startTable(context);
+		const offers = gameOf(context, table.code).openingTicketOffers;
+		const asAlice = (ticketIds: string[]) => ({
+			type: 'keep-opening-tickets',
+			playerId: table.alice.playerId,
+			ticketIds,
+		});
+
+		const stolen = await act(context, table, table.bob, asAlice(offers[table.alice.playerId]!.slice(0, 2)), 'steal');
+		expect(stolen.status).toBe(422);
+		const own = await act(context, table, table.bob, asAlice(offers[table.bob.playerId]!.slice(0, 2)), 'own');
+		expect(own.status).toBe(200);
+		const game = gameOf(context, table.code);
+		expect(Object.keys(game.openingTicketOffers)).toEqual([table.alice.playerId]);
+		expect(game.players.find(player => player.id === table.bob.playerId)!.tickets).toEqual(
+			offers[table.bob.playerId]!.slice(0, 2),
+		);
+		expect(context.store.listAcceptedActions(table.code).map(item => item.playerId)).toEqual([table.bob.playerId]);
+	});
+});
+
+describe('debug seeds', () => {
+	test('a custom seed is refused with 403 unless the server enables debug seeds', async () => {
+		const production = setup({ enableDebugSeeds: false });
+		const refused = await production.send('POST', '/api/rooms', undefined, {
 			name: 'Alice',
 			color: 'red',
+			settings: { debugSeed: 'pick-my-deck' },
 		});
-		const room = await responseRoom(created);
-		await context.request('POST', `/api/rooms/${room.code}/ready`, 'alice', { ready: true });
-		const joined = await context.request('POST', `/api/rooms/${room.code}/join`, 'bob', {
-			name: 'Bob',
-			color: 'blue',
-		});
-		expect((await responseRoom(joined)).players.map(player => [player.id, player.ready])).toEqual([
-			['alice', true],
-			['bob', false],
-		]);
+		expect(refused.status).toBe(403);
+		expect(production.store.database.query('SELECT * FROM sessions').all()).toEqual([]);
+		const created = await seatOf(
+			await production.send('POST', '/api/rooms', undefined, { name: 'Alice', color: 'red' }),
+		);
+		expect(created.room.settings.customSeed).toBe(false);
+		const update = await production.send(
+			'POST',
+			`/api/rooms/${created.room.code}/settings`,
+			created.credentials.sessionToken,
+			{
+				debugSeed: 'pick-my-deck',
+			},
+		);
+		expect(update.status).toBe(403);
 
-		await context.request('POST', `/api/rooms/${room.code}/ready`, 'bob', { ready: true });
-		const settings = await context.request('POST', `/api/rooms/${room.code}/settings`, 'alice', {
-			seed: 'changed',
-		});
-		expect((await responseRoom(settings)).players.every(player => !player.ready)).toBe(true);
-	});
-});
-
-describe('authoritative game actions', () => {
-	test('players act only for themselves and on their turn, a repeated action ID is accepted once, and a reused ID with a different action is refused', async () => {
-		const context = setup();
-		const room = await startTwoPlayerRoom(context);
-		const offers = context.store.getRoom(room.code)!.game!.openingTicketOffers;
-		const aliceTickets = offers.alice!.slice(0, 2);
-		const aliceKeep = { type: 'keep-opening-tickets', playerId: 'alice', ticketIds: aliceTickets };
-
-		const impersonation = await context.request('POST', `/api/rooms/${room.code}/actions`, 'bob', {
-			actionId: 'bob-as-alice',
-			action: aliceKeep,
-		});
-		expect(impersonation.status).toBe(403);
-		expect(context.store.listAcceptedActions(room.code)).toHaveLength(0);
-
-		const accepted = await context.request('POST', `/api/rooms/${room.code}/actions`, 'alice', {
-			actionId: 'alice-opening',
-			action: aliceKeep,
-		});
-		expect(accepted.status).toBe(200);
-		const afterAction = await responseRoom(accepted);
-		expect(afterAction.game?.phase).toEqual({ type: 'opening-tickets' });
-		expect(context.store.listAcceptedActions(room.code)).toHaveLength(1);
-
-		const duplicate = await context.request('POST', `/api/rooms/${room.code}/actions`, 'alice', {
-			actionId: 'alice-opening',
-			action: aliceKeep,
-		});
-		expect(duplicate.status).toBe(200);
-		expect((await responseRoom(duplicate)).revision).toBe(afterAction.revision);
-		expect(context.store.listAcceptedActions(room.code)).toHaveLength(1);
-
-		const mismatched = await context.request('POST', `/api/rooms/${room.code}/actions`, 'alice', {
-			actionId: 'alice-opening',
-			expectedRevision: room.revision,
-			action: { type: 'draw-train-deck' },
-		});
-		expect(mismatched.status).toBe(409);
-		const outOfTurn = await context.request('POST', `/api/rooms/${room.code}/actions`, 'bob', {
-			actionId: 'bob-too-early',
-			action: { type: 'draw-train-deck' },
-		});
-		expect(outOfTurn.status).toBe(409);
-		const invalid = await context.request('POST', `/api/rooms/${room.code}/actions`, 'bob', {
-			actionId: 'bob-invalid',
-			action: { type: 'keep-opening-tickets', playerId: 'bob', ticketIds: [] },
-		});
-		expect(invalid.status).toBe(422);
-		expect(context.store.getRoom(room.code)?.revision).toBe(afterAction.revision);
-		expect(context.store.listAcceptedActions(room.code)).toHaveLength(1);
+		const debug = setup({ enableDebugSeeds: true });
+		const table = await startTable(debug, { debugSeed: 'pick-my-deck' });
+		expect(debug.store.getRoom(table.code)!.seed).toBe('pick-my-deck');
+		const room = await roomOf(await debug.send('GET', `/api/rooms/${table.code}`, table.alice.sessionToken));
+		expect(room.settings).toEqual({ mapId: 'usa', maxPlayers: 2, customSeed: true });
 	});
 
-	test('the server refuses oversized actions and stores only the known fields of an action', async () => {
-		const context = setup();
-		const room = await startTwoPlayerRoom(context);
-		const ticketIds = context.store.getRoom(room.code)!.game!.openingTicketOffers.alice!.slice(0, 2);
-		const oversized = await context.request('POST', `/api/rooms/${room.code}/actions`, 'alice', {
-			actionId: 'alice-oversized',
-			action: { type: 'keep-opening-tickets', playerId: 'alice', ticketIds: Array(1000).fill(ticketIds[0]) },
-		});
-		expect(oversized.status).toBe(400);
-
-		const padded = await context.request('POST', `/api/rooms/${room.code}/actions`, 'alice', {
-			actionId: 'alice-padded',
-			action: { type: 'keep-opening-tickets', playerId: 'alice', ticketIds, junk: 'x'.repeat(10_000) },
-		});
-		expect(padded.status).toBe(200);
-		expect(context.store.listAcceptedActions(room.code).map(item => item.action)).toEqual([
-			{ type: 'keep-opening-tickets', playerId: 'alice', ticketIds },
-		]);
-		expect(JSON.stringify(context.store.getRoom(room.code))).not.toContain('xxxx');
-	});
-
-	test('opening picks are accepted in either order, the game starts once everyone has chosen, and a stale revision is refused', async () => {
-		for (const order of [
-			['alice', 'bob'],
-			['bob', 'alice'],
-		]) {
+	test('no snapshot or stream event shows the seed, chosen or random', async () => {
+		for (const settings of [{ debugSeed: 'pick-my-deck' }, { debugSeed: undefined }]) {
 			const context = setup();
-			const room = await startTwoPlayerRoom(context);
-			const offers = context.store.getRoom(room.code)!.game!.openingTicketOffers;
-			const [first, second] = order as [string, string];
-			const pick = (clientId: string) =>
-				context.request('POST', `/api/rooms/${room.code}/actions`, clientId, {
-					actionId: `${clientId}-opening`,
-					expectedRevision: room.revision,
-					action: { type: 'keep-opening-tickets', playerId: clientId, ticketIds: offers[clientId]!.slice(0, 2) },
-				});
-
-			const firstRoom = await responseRoom(await pick(first));
-			expect(firstRoom.game?.phase).toEqual({ type: 'opening-tickets' });
-			expect(Object.keys(firstRoom.game!.openingTicketOffers)).toEqual([second]);
-
-			const secondRoom = await responseRoom(await pick(second));
-			expect(secondRoom.game?.phase).toEqual({ type: 'turn', drawsTaken: 0 });
-			expect(secondRoom.game?.currentPlayerIndex).toBe(0);
-			expect(secondRoom.game?.openingTicketOffers).toEqual({});
-			const authoritative = context.store.getRoom(room.code)!.game!;
-			expect(authoritative.players.map(player => [player.id, player.tickets])).toEqual([
-				['alice', offers.alice!.slice(0, 2)],
-				['bob', offers.bob!.slice(0, 2)],
-			]);
-			expect(authoritative.history.map(action => action.type === 'keep-opening-tickets' && action.playerId)).toEqual(
-				order,
+			const table = await startTable(context, settings);
+			const seed = context.store.getRoom(table.code)!.seed;
+			const stream = new EventReader(
+				await context.send('GET', `/api/rooms/${table.code}/events`, table.alice.sessionToken),
+				context.seen,
 			);
-
-			const staleTurn = await context.request('POST', `/api/rooms/${room.code}/actions`, 'alice', {
-				actionId: 'alice-stale-draw',
-				expectedRevision: firstRoom.revision,
-				action: { type: 'draw-train-deck' },
-			});
-			expect(staleTurn.status).toBe(409);
+			await stream.next();
+			await playMove(context, table, 'move-1');
+			await stream.next();
+			await stream.cancel();
+			expect(context.seen.join('\n')).not.toContain(seed);
 		}
-	});
-
-	test('every accepted action of a full game is stored once, and a reopened database restores the finished room exactly', async () => {
-		const databasePath = join(tmpdir(), `ticket-to-ride-${crypto.randomUUID()}.sqlite`);
-		databaseFiles.push(databasePath);
-		const context = setup(databasePath);
-		let room = await startTwoPlayerRoom(context);
-		let acceptedCount = 0;
-
-		while (room.phase === 'playing' && acceptedCount < 10_000) {
-			const authoritativeRoom = context.store.getRoom(room.code);
-			if (!authoritativeRoom?.game) throw new Error('Expected an active game.');
-			const planningState = structuredClone(authoritativeRoom.game);
-			for (const player of planningState.players) player.isBot = true;
-			const action = chooseBotAction(planningState);
-			if (!action) throw new Error('No legal action.');
-			const actorId =
-				action.type === 'keep-opening-tickets'
-					? action.playerId
-					: authoritativeRoom.game.players[authoritativeRoom.game.currentPlayerIndex]!.id;
-			const otherPlayer = authoritativeRoom.game.players.find(player => player.id !== actorId)!;
-			const actionId = `game-${acceptedCount}`;
-			const revisionBefore = room.revision;
-
-			const wrongTurn = await context.request('POST', `/api/rooms/${room.code}/actions`, otherPlayer.id, {
-				actionId: `wrong-${acceptedCount}`,
-				action,
-			});
-			expect(wrongTurn.status).toBe(action.type === 'keep-opening-tickets' ? 403 : 409);
-			expect(context.store.getRoom(room.code)?.revision).toBe(revisionBefore);
-
-			const accepted = await context.request('POST', `/api/rooms/${room.code}/actions`, actorId, {
-				actionId,
-				action,
-			});
-			expect(accepted.status).toBe(200);
-			const responseSnapshot = await responseRoom(accepted);
-			expect(responseSnapshot.revision).toBe(revisionBefore + 1);
-			room = context.store.getRoom(room.code)!;
-
-			const duplicate = await context.request('POST', `/api/rooms/${room.code}/actions`, actorId, {
-				actionId,
-				action,
-			});
-			expect(duplicate.status).toBe(200);
-			expect((await responseRoom(duplicate)).revision).toBe(room.revision);
-			acceptedCount += 1;
-		}
-
-		expect(acceptedCount).toBeLessThan(10_000);
-		if (!room.game) throw new Error('Expected a finished game.');
-		expect(room.phase).toBe('finished');
-		expect(room.finishedReason).toBe('game-over');
-		expect(room.game.phase.type).toBe('game-over');
-		expect(room.game.finalResults).toHaveLength(2);
-		const acceptedActions = context.store.listAcceptedActions(room.code);
-		expect(acceptedActions).toHaveLength(acceptedCount);
-		expect(acceptedActions.slice(0, 2).map(item => item.action.type)).toEqual([
-			'keep-opening-tickets',
-			'keep-opening-tickets',
-		]);
-		expect(acceptedActions.some(item => item.action.type === 'draw-train-deck')).toBe(true);
-		expect(acceptedActions.some(item => item.action.type === 'claim-route')).toBe(true);
-		expect(acceptedActions.map(item => item.action)).toEqual(room.game.history);
-		expect(acceptedActions.at(-1)?.resultingRevision).toBe(room.revision);
-
-		const expectedRoom = structuredClone(room);
-		const expectedActions = structuredClone(acceptedActions);
-		for (const viewerId of ['alice', 'bob']) {
-			const finalProjection = await responseRoom(await context.request('GET', `/api/rooms/${room.code}`, viewerId));
-			expect(finalProjection.game?.players.map(player => player.tickets)).toEqual(
-				room.game.players.map(player => player.tickets),
-			);
-		}
-		closeStore(context.store);
-		const reopenedStore = new RoomStore(databasePath);
-		stores.push(reopenedStore);
-		const reopenedService = new RoomService(reopenedStore, new RoomStreams());
-
-		expect(reopenedService.getRoom('alice', room.code)).toEqual(expectedRoom);
-		expect(reopenedService.getCurrentRoom('bob')).toBeNull();
-		expect(reopenedStore.listAcceptedActions(room.code)).toEqual(expectedActions);
-	});
-
-	test('opponents see how many tickets a player completed but never which tickets', async () => {
-		const context = setup();
-		const started = await startTwoPlayerRoom(context);
-		const room = context.store.getRoom(started.code)!;
-		const game = room.game!;
-		const bob = game.players.find(player => player.id === 'bob')!;
-		const completed = getGameMap('usa').tickets.find(
-			ticket => ticket.cityA === 'denver' && ticket.cityB === 'el-paso',
-		)!;
-		const unfinished = getGameMap('usa').tickets.find(
-			ticket => ticket.cityA === 'portland' && ticket.cityB === 'phoenix',
-		)!;
-		bob.tickets = [completed.id, unfinished.id];
-		game.claimedRoutes['denver-santa-fe-gray'] = bob.id;
-		game.claimedRoutes['santa-fe-el-paso-gray'] = bob.id;
-		const hidden = projectRoomForViewer(room, 'alice').game!.players.find(player => player.id === bob.id)!;
-		expect(hidden.completedTicketCount).toBe(1);
-		expect(hidden.tickets).toEqual(['private-player-1', 'private-player-2']);
-		expect(bob.tickets).toEqual([completed.id, unfinished.id]);
-		expect(bob.completedTicketCount).toBeUndefined();
-		const own = projectRoomForViewer(room, 'bob').game!.players.find(player => player.id === bob.id)!;
-		expect(own.completedTicketCount).toBe(1);
-		expect(own.tickets).toEqual(bob.tickets);
-	});
-
-	test('each viewer sees only their own hand, tickets, offers and kept-ticket history, and never the seed or deck order', async () => {
-		const context = setup();
-		const aliceRoom = await startTwoPlayerRoom(context);
-		const authoritative = context.store.getRoom(aliceRoom.code);
-		if (!aliceRoom.game || !authoritative?.game) throw new Error('Expected an active game.');
-
-		const alice = aliceRoom.game.players.find(player => player.id === 'alice')!;
-		const hiddenBob = aliceRoom.game.players.find(player => player.id === 'bob')!;
-		const authoritativeAlice = authoritative.game.players.find(player => player.id === 'alice')!;
-		const authoritativeBob = authoritative.game.players.find(player => player.id === 'bob')!;
-
-		expect(alice.hand).toEqual(authoritativeAlice.hand);
-		expect(totalTrainCards(hiddenBob)).toBe(totalTrainCards(authoritativeBob));
-		expect(hiddenBob.hand).not.toEqual(authoritativeBob.hand);
-		expect(hiddenBob.tickets).toHaveLength(authoritativeBob.tickets.length);
-		expect(hiddenBob.tickets.every(ticketId => ticketId.startsWith('private-player-'))).toBe(true);
-		expect(aliceRoom.game.seed).toBe('private');
-		expect(aliceRoom.game.rngState).toBe(0);
-		expect(aliceRoom.game.trainDeck).toHaveLength(authoritative.game.trainDeck.length);
-		expect(aliceRoom.game.trainDeck.every(card => card === 'red')).toBe(true);
-		expect(aliceRoom.game.destinationDeck).toHaveLength(authoritative.game.destinationDeck.length);
-		expect(aliceRoom.game.destinationDeck.every(ticketId => ticketId.startsWith('private-deck-'))).toBe(true);
-		expect(aliceRoom.settings.seed).toBe('');
-		const privateOffer = ['private-offer-1', 'private-offer-2', 'private-offer-3'];
-		expect(aliceRoom.game.openingTicketOffers).toEqual({
-			alice: authoritative.game.openingTicketOffers.alice,
-			bob: privateOffer,
-		});
-
-		const bobResponse = await context.request('GET', `/api/rooms/${aliceRoom.code}`, 'bob');
-		const bobRoom = await responseRoom(bobResponse);
-		if (!bobRoom.game) throw new Error('Expected Bob game projection.');
-		const bob = bobRoom.game.players.find(player => player.id === 'bob')!;
-		const hiddenAlice = bobRoom.game.players.find(player => player.id === 'alice')!;
-		expect(bob.hand).toEqual(authoritativeBob.hand);
-		expect(totalTrainCards(hiddenAlice)).toBe(totalTrainCards(authoritativeAlice));
-		expect(hiddenAlice.hand).not.toEqual(authoritativeAlice.hand);
-		expect(hiddenAlice.tickets.every(ticketId => ticketId.startsWith('private-player-'))).toBe(true);
-		expect(bobRoom.game.openingTicketOffers).toEqual({
-			alice: privateOffer,
-			bob: authoritative.game.openingTicketOffers.bob,
-		});
-		expect(JSON.stringify(bobRoom)).not.toContain(authoritative.game.openingTicketOffers.alice![0]!);
-
-		const aliceOffer = authoritative.game.openingTicketOffers.alice!;
-		const accepted = await context.request('POST', `/api/rooms/${aliceRoom.code}/actions`, 'alice', {
-			actionId: 'alice-private-tickets',
-			action: { type: 'keep-opening-tickets', playerId: 'alice', ticketIds: aliceOffer.slice(0, 2) },
-		});
-		expect(accepted.status).toBe(200);
-		const afterAlice = await responseRoom(accepted);
-		const redactedKeep: GameAction = { type: 'keep-opening-tickets', playerId: 'alice', ticketIds: [] };
-		expect(afterAlice.game?.history.at(-1)).toEqual(redactedKeep);
-		const ownerEvent = afterAlice.game?.events.find(event => event.type === 'keep-tickets');
-		expect(ownerEvent?.type === 'keep-tickets' && ownerEvent.ticketIds?.length).toBeGreaterThan(0);
-		const otherView = projectRoomForViewer(context.store.getRoom(afterAlice.code)!, 'bob');
-		const privateEvent = otherView.game?.events.find(event => event.type === 'keep-tickets');
-		expect(privateEvent?.type === 'keep-tickets' && privateEvent.ticketIds).toBeUndefined();
-
-		const afterBob = await responseRoom(await context.request('GET', `/api/rooms/${aliceRoom.code}`, 'bob'));
-		if (!afterBob.game) throw new Error('Expected Bob game projection.');
-		expect(afterBob.game.openingTicketOffers).toEqual({ bob: authoritative.game.openingTicketOffers.bob });
-		const aliceFromBob = afterBob.game.players.find(player => player.id === 'alice')!;
-		expect(aliceFromBob.tickets).toHaveLength(2);
-		expect(aliceFromBob.tickets.every(ticketId => ticketId.startsWith('private-player-'))).toBe(true);
-		expect(afterBob.game.history.at(-1)).toEqual(redactedKeep);
 	});
 });
 
-test('Pennsylvania players see their own shares and only the count of everyone else’s', () => {
-	const game = createGame({ mapId: 'pennsylvania', seed: 'stocks', botCount: 1 });
-	game.openingTicketOffers = {};
-	game.phase = { type: 'turn', drawsTaken: 0 };
-	game.currentPlayerIndex = 0;
-	game.players[0]!.hand.yellow = 8;
-	const claimed = applyGameAction(game, {
-		type: 'claim-route',
-		routeId: 'scranton-wilkes-barre-stroudsburg-1',
-		paymentColor: 'yellow',
-		options: { stockCompany: 'jersey-central-line', dummyCompany: 'reading-railroad' },
-	});
-	if (!claimed.ok) throw new Error(claimed.error);
-	const room: RoomState = {
-		version: 1,
-		code: 'STOCKS',
-		revision: 1,
-		phase: 'playing',
-		hostId: 'player',
-		players: [],
-		settings: { mapId: 'pennsylvania', maxPlayers: 5, seed: claimed.state.seed },
-		game: claimed.state,
-		createdAt: '',
-		updatedAt: '',
-		finishedAt: null,
-		finishedReason: null,
-	};
-	const seen = projectRoomForViewer(room, 'bot-1').game!;
-	expect(seen.mechanics.stocks).toEqual({
-		taken: { 'jersey-central-line': 1, 'reading-railroad': 1 },
-		holdings: { player: [], 'bot-1': [] },
-		hidden: { player: 1 },
-		dummy: { shares: [], hidden: 1 },
-	});
-	expect(seen.events.at(-1)).toEqual({ type: 'take-shares', playerId: 'player', turnNumber: 1 });
-	expect(seen.history.at(-1)).toEqual({
-		type: 'claim-route',
-		routeId: 'scranton-wilkes-barre-stroudsburg-1',
-		paymentColor: 'yellow',
-	});
-	const own = projectRoomForViewer(room, 'player').game!;
-	expect(own.mechanics.stocks!.holdings.player).toEqual([{ company: 'jersey-central-line', number: 1 }]);
-});
+describe('room lifecycle', () => {
+	test('readiness survives a join, and any settings change clears readiness for every player', async () => {
+		const context = setup();
+		const host = await seatOf(await context.send('POST', '/api/rooms', undefined, { name: 'Alice', color: 'red' }));
+		const code = host.room.code;
+		await context.send('POST', `/api/rooms/${code}/ready`, host.credentials.sessionToken, { ready: true });
+		const guest = await seatOf(
+			await context.send('POST', `/api/rooms/${code}/join`, undefined, { name: 'Bob', color: 'blue' }),
+		);
+		expect(guest.room.players.map(player => player.ready)).toEqual([true, false]);
 
-describe('departures and room events', () => {
+		await context.send('POST', `/api/rooms/${code}/ready`, guest.credentials.sessionToken, { ready: true });
+		const changed = await roomOf(
+			await context.send('POST', `/api/rooms/${code}/settings`, host.credentials.sessionToken, { mapId: 'europe' }),
+		);
+		expect(changed.players.map(player => player.ready)).toEqual([false, false]);
+	});
+
 	test('only the host can remove a lobby player, and the removed player loses the room and its stream', async () => {
 		const context = setup();
-		const room = await createTwoPlayerRoom(context);
-		const stream = await context.request('GET', `/api/rooms/${room.code}/events`, 'bob');
-		const reader = stream.body!.getReader();
-		await reader.read();
+		const table = await openTable(context);
+		const stream = new EventReader(
+			await context.send('GET', `/api/rooms/${table.code}/events`, table.bob.sessionToken),
+			context.seen,
+		);
+		await stream.next();
 
-		const notHost = await context.request('POST', `/api/rooms/${room.code}/remove`, 'bob', { playerId: 'alice' });
-		expect(notHost.status).toBe(403);
-		const removed = await context.request('POST', `/api/rooms/${room.code}/remove`, 'alice', { playerId: 'bob' });
-		expect(removed.status).toBe(200);
-		expect((await responseRoom(removed)).players.map(player => player.id)).toEqual(['alice']);
-		expect((await reader.read()).done).toBe(true);
-		expect(context.store.getCurrentRoom('bob')).toBeNull();
-		expect((await context.request('GET', `/api/rooms/${room.code}`, 'bob')).status).toBe(403);
+		const remove = (by: SessionCredentials, playerId: string) =>
+			context.send('POST', `/api/rooms/${table.code}/remove`, by.sessionToken, { playerId });
+		expect((await remove(table.bob, table.alice.playerId)).status).toBe(403);
+		const removed = await roomOf(await remove(table.alice, table.bob.playerId));
+		expect(removed.players.map(player => player.id)).toEqual([table.alice.playerId]);
+		expect(await stream.next()).toBe('ended');
+		expect(context.store.getCurrentRoom(table.bob.playerId)).toBeNull();
+		expect((await context.send('GET', `/api/rooms/${table.code}`, table.bob.sessionToken)).status).toBe(403);
 	});
 
 	test('a live game cannot be left, only abandoned, which finishes it for everyone and refuses further actions', async () => {
 		const context = setup();
-		const room = await startTwoPlayerRoom(context);
-		const leave = await context.request('POST', `/api/rooms/${room.code}/leave`, 'bob');
-		expect(leave.status).toBe(409);
+		const table = await startTable(context);
+		expect((await context.send('POST', `/api/rooms/${table.code}/leave`, table.bob.sessionToken)).status).toBe(409);
 
-		const abandoned = await context.request('POST', `/api/rooms/${room.code}/abandon`, 'bob');
-		expect(abandoned.status).toBe(200);
-		const finished = await responseRoom(abandoned);
-		expect(finished.phase).toBe('finished');
-		expect(finished.finishedReason).toBe('abandoned');
-		expect(context.store.getCurrentRoom('bob')).toBeNull();
-		expect(context.store.getCurrentRoom('alice')).toBeNull();
-
-		const action = await context.request('POST', `/api/rooms/${room.code}/actions`, 'alice', {
-			actionId: 'after-finish',
-			action: { type: 'draw-train-deck' },
-		});
-		expect(action.status).toBe(409);
-	});
-
-	test('each event stream carries only the private projection for its own viewer', async () => {
-		const context = setup();
-		const room = await startTwoPlayerRoom(context);
-		const authoritative = context.store.getRoom(room.code);
-		if (!authoritative?.game) throw new Error('Expected an active game.');
-
-		const aliceEvents = await context.request('GET', `/api/rooms/${room.code}/events`, 'alice');
-		const bobEvents = await context.request('GET', `/api/rooms/${room.code}/events`, 'bob');
-		const aliceReader = aliceEvents.body!.getReader();
-		const bobReader = bobEvents.body!.getReader();
-		const aliceInitial = await readSnapshot(aliceReader);
-		const bobInitial = await readSnapshot(bobReader);
-		if (!aliceInitial.game || !bobInitial.game) throw new Error('Expected projected games.');
-
-		const aliceInitialBob = aliceInitial.game.players.find(player => player.id === 'bob')!;
-		const bobInitialAlice = bobInitial.game.players.find(player => player.id === 'alice')!;
-		expect(totalTrainCards(aliceInitialBob)).toBe(
-			totalTrainCards(authoritative.game.players.find(player => player.id === 'bob')!),
+		const finished = await roomOf(
+			await context.send('POST', `/api/rooms/${table.code}/abandon`, table.bob.sessionToken),
 		);
-		expect(totalTrainCards(bobInitialAlice)).toBe(
-			totalTrainCards(authoritative.game.players.find(player => player.id === 'alice')!),
-		);
-		expect(aliceInitial.game.players.find(player => player.id === 'alice')?.hand).toEqual(
-			authoritative.game.players.find(player => player.id === 'alice')?.hand,
-		);
-		expect(bobInitial.game.players.find(player => player.id === 'bob')?.hand).toEqual(
-			authoritative.game.players.find(player => player.id === 'bob')?.hand,
-		);
-
-		const aliceOffer = authoritative.game.openingTicketOffers.alice!;
-		await context.request('POST', `/api/rooms/${room.code}/actions`, 'alice', {
-			actionId: 'alice-sse-tickets',
-			action: { type: 'keep-opening-tickets', playerId: 'alice', ticketIds: aliceOffer.slice(0, 2) },
-		});
-		const aliceUpdate = await readSnapshot(aliceReader);
-		const bobUpdate = await readSnapshot(bobReader);
-		if (!aliceUpdate.game || !bobUpdate.game) throw new Error('Expected projected updates.');
-		expect(aliceUpdate.game.openingTicketOffers).toEqual({
-			bob: ['private-offer-1', 'private-offer-2', 'private-offer-3'],
-		});
-		expect(bobUpdate.game.openingTicketOffers).toEqual({ bob: authoritative.game.openingTicketOffers.bob });
-		expect(
-			aliceUpdate.game.players
-				.find(player => player.id === 'bob')!
-				.tickets.every(ticketId => ticketId.startsWith('private-player-')),
-		).toBe(true);
-		expect(
-			bobUpdate.game.players
-				.find(player => player.id === 'alice')!
-				.tickets.every(ticketId => ticketId.startsWith('private-player-')),
-		).toBe(true);
-		const redactedKeep: GameAction = { type: 'keep-opening-tickets', playerId: 'alice', ticketIds: [] };
-		expect(aliceUpdate.game.history.at(-1)).toEqual(redactedKeep);
-		expect(bobUpdate.game.history.at(-1)).toEqual(redactedKeep);
-
-		await aliceReader.cancel();
-		await bobReader.cancel();
+		expect([finished.phase, finished.finishedReason]).toEqual(['finished', 'abandoned']);
+		expect(context.store.getCurrentRoom(table.alice.playerId)).toBeNull();
+		expect(context.store.getCurrentRoom(table.bob.playerId)).toBeNull();
+		const offer = gameOf(context, table.code).openingTicketOffers[table.alice.playerId]!;
+		const late = await act(context, table, table.alice, { type: 'keep-opening-tickets', ticketIds: offer }, 'late');
+		expect(late.status).toBe(409);
 	});
 });
 
-async function readSnapshot(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<RoomState> {
-	const chunk = await reader.read();
-	const data = new TextDecoder().decode(chunk.value);
-	const payload = data
-		.split('\n')
-		.find(line => line.startsWith('data: '))
-		?.slice(6);
-	if (!payload) throw new Error('Expected an SSE data payload.');
-	const event = JSON.parse(payload) as { type: 'snapshot'; room: RoomState };
-	return event.room;
-}
+describe('authoritative game actions', () => {
+	test('only the player whose turn it is may take a turn', async () => {
+		const context = setup();
+		const table = await startTable(context);
+		await playMove(context, table, 'opening-1');
+		await playMove(context, table, 'opening-2');
+		const game = gameOf(context, table.code);
+		const current = game.players[game.currentPlayerIndex]!.id === table.alice.playerId ? table.alice : table.bob;
+		const other = current === table.alice ? table.bob : table.alice;
+		expect((await act(context, table, other, { type: 'draw-train-deck' }, 'early')).status).toBe(422);
+		expect((await act(context, table, current, { type: 'draw-train-deck' }, 'on-turn')).status).toBe(200);
+	});
 
-function totalTrainCards(player: NonNullable<RoomState['game']>['players'][number]): number {
-	return Object.values(player.hand).reduce((sum, count) => sum + count, 0);
-}
+	test('a retried actionId is accepted once, even after the table moved on, and reusing it for another move or by another player is refused', async () => {
+		const context = setup();
+		const table = await startTable(context);
+		const offers = gameOf(context, table.code).openingTicketOffers;
+		const aliceKeep = { type: 'keep-opening-tickets', ticketIds: offers[table.alice.playerId]!.slice(0, 2) };
+		const bobKeep = { type: 'keep-opening-tickets', ticketIds: offers[table.bob.playerId]!.slice(0, 2) };
+
+		const first = await roomOf(await act(context, table, table.alice, aliceKeep, 'alice-opening'));
+		const retry = await roomOf(await act(context, table, table.alice, aliceKeep, 'alice-opening'));
+		expect(retry.revision).toBe(first.revision);
+		await roomOf(await act(context, table, table.bob, bobKeep, 'bob-opening'));
+		const late = await act(context, table, table.alice, aliceKeep, 'alice-opening', 1);
+		expect(late.status).toBe(200);
+		expect((await roomOf(late)).revision).toBe(first.revision + 1);
+		expect(context.store.listAcceptedActions(table.code).map(item => item.actionId)).toEqual([
+			'alice-opening',
+			'bob-opening',
+		]);
+
+		expect((await act(context, table, table.alice, { type: 'draw-train-deck' }, 'alice-opening')).status).toBe(409);
+		expect((await act(context, table, table.bob, aliceKeep, 'alice-opening')).status).toBe(409);
+		expect(context.store.listAcceptedActions(table.code)).toHaveLength(2);
+	});
+
+	test('oversized actions are refused, and unknown fields never reach the stored move or history', async () => {
+		const context = setup();
+		const table = await startTable(context);
+		const ticketIds = gameOf(context, table.code).openingTicketOffers[table.alice.playerId]!.slice(0, 2);
+		const oversized = await act(
+			context,
+			table,
+			table.alice,
+			{ type: 'keep-opening-tickets', ticketIds: Array(1000).fill(ticketIds[0]) },
+			'oversized',
+		);
+		expect(oversized.status).toBe(400);
+
+		const padded = await act(
+			context,
+			table,
+			table.alice,
+			{ type: 'keep-opening-tickets', ticketIds, junk: 'x'.repeat(10_000) },
+			'padded',
+		);
+		expect(padded.status).toBe(200);
+		const stored: Command = { type: 'keep-opening-tickets', playerId: table.alice.playerId, ticketIds };
+		expect(context.store.listAcceptedActions(table.code).map(item => item.action)).toEqual([stored]);
+		expect(gameOf(context, table.code).history).toEqual([stored]);
+		expect(JSON.stringify(context.store.database.query('SELECT * FROM rooms').all())).not.toContain('xxxx');
+	});
+
+	test('opening picks are accepted in either order against any revision, while a turn move against a stale revision is refused', async () => {
+		for (const order of ['alice-first', 'bob-first']) {
+			const context = setup();
+			const table = await startTable(context);
+			const started = context.store.getRoom(table.code)!.revision;
+			const offers = gameOf(context, table.code).openingTicketOffers;
+			const players = order === 'alice-first' ? [table.alice, table.bob] : [table.bob, table.alice];
+			for (const player of players) {
+				const keep = { type: 'keep-opening-tickets', ticketIds: offers[player.playerId]!.slice(0, 2) };
+				expect((await act(context, table, player, keep, `${player.playerId}-opening`, started)).status).toBe(200);
+			}
+			const game = gameOf(context, table.code);
+			expect(game.openingTicketOffers).toEqual({});
+			expect(game.history.map(cmd => cmd.playerId)).toEqual(players.map(player => player.playerId));
+
+			const current = game.players[game.currentPlayerIndex]!.id === table.alice.playerId ? table.alice : table.bob;
+			const stale = await act(context, table, current, { type: 'draw-train-deck' }, 'stale', started + 1);
+			expect(stale.status).toBe(409);
+		}
+	});
+
+	test('a full game stores every accepted move once, and a reopened database restores the finished room exactly', async () => {
+		const databasePath = join(tmpdir(), `ticket-to-ride-${crypto.randomUUID()}.sqlite`);
+		databaseFiles.push(databasePath);
+		const context = setup({ filename: databasePath });
+		const table = await startTable(context);
+		let moves = 0;
+		while (!isGameOver(gameOf(context, table.code))) {
+			if (moves > 1500) throw new Error('The game did not finish.');
+			await playMove(context, table, `move-${moves}`);
+			moves += 1;
+		}
+
+		const room = context.store.getRoom(table.code)!;
+		expect([room.phase, room.finishedReason]).toEqual(['finished', 'game-over']);
+		const accepted = context.store.listAcceptedActions(table.code);
+		expect(accepted.map(item => item.action)).toEqual(room.game!.history);
+		expect(accepted.at(-1)!.resultingRevision).toBe(room.revision);
+		const final = await roomOf(await context.send('GET', `/api/rooms/${table.code}`, table.bob.sessionToken));
+		expect(final.game!.finalResults).toHaveLength(2);
+
+		context.store.close();
+		stores.splice(stores.indexOf(context.store), 1);
+		const reopened = new RoomStore(databasePath);
+		stores.push(reopened);
+		expect(reopened.getRoom(table.code)).toEqual(room);
+		expect(reopened.listAcceptedActions(table.code)).toEqual(accepted);
+		expect(reopened.getCurrentRoom(table.alice.playerId)).toBeNull();
+		expect(reopened.resolveSession(hashSessionToken(table.alice.sessionToken))).toBe(table.alice.playerId);
+	});
+
+	test('a stored room whose game breaks a rule of the game is refused on load', async () => {
+		const context = setup();
+		const table = await startTable(context);
+		const row = context.store.database
+			.query<{ state_json: string }, [string]>('SELECT state_json FROM rooms WHERE code = ?')
+			.get(table.code)!;
+		const stored = JSON.parse(row.state_json);
+		stored.game.state.trainDeck.pop();
+		context.store.database
+			.query('UPDATE rooms SET state_json = ? WHERE code = ?')
+			.run(JSON.stringify(stored), table.code);
+		expect(() => context.store.getRoom(table.code)).toThrow(/corrupt.*conservation/);
+		expect(() => context.store.getCurrentRoom(table.alice.playerId)).toThrow(/corrupt/);
+	});
+});
+
+describe('viewer projection and streams', () => {
+	test('a snapshot shows opponents as counts only: no hand, tickets, offer, seed or deck order', async () => {
+		const context = setup();
+		const table = await startTable(context);
+		const game = gameOf(context, table.code);
+		const room = await roomOf(await context.send('GET', `/api/rooms/${table.code}`, table.alice.sessionToken));
+		const bob = room.game!.players.find(player => player.id === table.bob.playerId)!;
+		expect(Object.keys(bob).sort()).toEqual(
+			['color', 'completedTicketCount', 'handCount', 'id', 'isBot', 'name', 'score', 'ticketCount', 'trains'].sort(),
+		);
+		expect(room.game!.self!.id).toBe(table.alice.playerId);
+		const text = JSON.stringify(room);
+		for (const ticketId of game.openingTicketOffers[table.bob.playerId]!) expect(text).not.toContain(`"${ticketId}"`);
+		for (const key of ['"seed"', '"rng"', '"trainDeck"', '"destinationDeck"', '"history"'])
+			expect(text).not.toContain(key);
+	});
+
+	test('on Pennsylvania players see their own shares and only the count of everyone else’s', async () => {
+		const context = setup();
+		const table = await startTable(context, { mapId: 'pennsylvania', debugSeed: 'stocks' });
+		const holdings = () =>
+			(gameOf(context, table.code).mechanics as { stocks: { holdings: Record<string, unknown[]> } }).stocks.holdings;
+		for (let moves = 0; Object.values(holdings()).every(shares => shares.length === 0); moves += 1) {
+			if (moves > 200) throw new Error('Nobody took a share.');
+			await playMove(context, table, `move-${moves}`);
+		}
+		const held = holdings();
+		for (const viewer of [table.alice, table.bob]) {
+			const room = await roomOf(await context.send('GET', `/api/rooms/${table.code}`, viewer.sessionToken));
+			const stocks = room.game!.mechanics.stocks as StocksView;
+			expect(stocks.myShares).toEqual(held[viewer.playerId] as StocksView['myShares']);
+			expect(stocks.shareCounts).toEqual(
+				Object.fromEntries(Object.entries(held).map(([playerId, shares]) => [playerId, shares.length])),
+			);
+			expect(stocks.allHoldings).toBeUndefined();
+			for (const event of room.game!.events) {
+				if (event.type === 'take-shares' && event.playerId !== viewer.playerId) expect('company' in event).toBe(false);
+			}
+		}
+	});
+
+	test('a stream starts with the viewer’s snapshot, then sends patches and the viewer’s own cues that rebuild exactly the snapshot the viewer would fetch', async () => {
+		const context = setup();
+		const table = await startTable(context);
+		const viewers = await Promise.all(
+			[table.alice, table.bob].map(async player => ({
+				player,
+				mirror: new StateMirror<RoomSnapshot>(),
+				reader: new EventReader(
+					await context.send('GET', `/api/rooms/${table.code}/events`, player.sessionToken),
+					context.seen,
+				),
+				deckCues: [] as unknown[],
+			})),
+		);
+		const sync = async () => {
+			for (const viewer of viewers) {
+				const event = await viewer.reader.next();
+				if (event === 'ended' || event.t === 'closed') throw new Error('The stream ended.');
+				const state = viewer.mirror.apply(roomStateMsg(event)!);
+				if (state === 'lost') throw new Error('A patch was lost.');
+				const fetched = await roomOf(await context.send('GET', `/api/rooms/${table.code}`, viewer.player.sessionToken));
+				expect(state).toEqual(fetched);
+				for (const cue of event.t === 'patch' ? (event.cues ?? []) : []) {
+					if (cue.cue === 'card-drawn' && cue.source === 'deck') viewer.deckCues.push(cue);
+				}
+			}
+		};
+
+		const first = await viewers[0]!.reader.next();
+		expect(first !== 'ended' && first.t).toBe('snapshot');
+		viewers[0]!.mirror.apply(roomStateMsg(first as RoomStreamEvent)!);
+		const bobFirst = await viewers[1]!.reader.next();
+		viewers[1]!.mirror.apply(roomStateMsg(bobFirst as RoomStreamEvent)!);
+
+		await playMove(context, table, 'opening-1');
+		await sync();
+		await playMove(context, table, 'opening-2');
+		await sync();
+		const game = gameOf(context, table.code);
+		const drawer = game.players[game.currentPlayerIndex]!.id === table.alice.playerId ? table.alice : table.bob;
+		expect((await act(context, table, drawer, { type: 'draw-train-deck' }, 'deck-draw')).status).toBe(200);
+		await sync();
+		for (let moves = 0; moves < 6; moves += 1) {
+			await playMove(context, table, `move-${moves}`);
+			await sync();
+		}
+
+		const [aliceView, bobView] = viewers;
+		const own = (drawer === table.alice ? aliceView : bobView)!.deckCues[0];
+		const rival = (drawer === table.alice ? bobView : aliceView)!.deckCues[0];
+		expect(own).toMatchObject({ playerId: drawer.playerId, private: { card: expect.any(String) } });
+		expect(rival).toEqual({ cue: 'card-drawn', playerId: drawer.playerId, source: 'deck' });
+		for (const viewer of viewers) await viewer.reader.cancel();
+	});
+});
